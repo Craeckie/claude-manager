@@ -197,8 +197,7 @@ def project_matches(projects, text):
     """The projects a prompt's words point at, best first, or [] when nothing is clear.
 
     Every token that is a word of a project's folder, name or topic tag counts 1 (a
-    `type:` tag word 0.5). Like the idea matcher, a prompt of more than two words needs
-    two tokens' worth; and when more than MAX_PROJECT_MATCHES projects tie it is too vague
+    `type:` tag word 0.5). A prompt of more than two words needs two tokens' worth, and when more than MAX_PROJECT_MATCHES projects tie it is too vague
     to name any (a word that tags five projects)."""
     tokens = [w for w in words(text) if w not in STOPWORDS and w not in PROJECT_STOPWORDS and not w.isdigit()]
     if not tokens:
@@ -225,7 +224,9 @@ def project_matches(projects, text):
         return []
     scored.sort(key=lambda t: (-t[0], t[1]["folder"]))
     best = scored[0][0]
-    if best < _prompt_threshold(tokens):
+    # Flat, not _prompt_threshold(): that grows with every filler word of a long prompt, but
+    # a hit on a project's folder, name or tag is rare and specific on its own.
+    if best < (1 if len(set(tokens)) <= 2 else 2):
         return []
     near = [p for s, p in scored if s >= best - 0.5]
     return near if len(near) <= MAX_PROJECT_MATCHES else []
@@ -456,6 +457,8 @@ def selftest():
     check(pm("the recipe PDF thing") == ["recipe-pdf"], f"two topic words: {pm('the recipe PDF thing')}")
     check(pm("my TH heating automation") == ["thermo"], f"alias + topic: {pm('my TH heating automation')}")
     check(pm("heating") == ["thermo"], f"one-word topic: {pm('heating')}")
+    long_prompt = "the recipe PDF thing is broken for the new passage"
+    check(pm(long_prompt) == ["recipe-pdf"], f"filler words must not raise the bar, got {pm(long_prompt)}")
     check(pm("the parcel app") == ["parcel-watch"], f"plural stem + weak type word: {pm('the parcel app')}")
     check(pm("recipes") == ["cook-notes", "recipe-pdf"], f"a tag shared by two projects names both, got {pm('recipes')}")
     check(pm("android app") == [], f"generic type words alone must not name a project, got {pm('android app')}")
