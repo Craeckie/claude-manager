@@ -1,0 +1,7 @@
+{% comment %}
+  A project's tags as chips (#738). Each links to the Projects view filtered by that
+  tag, so it works with JavaScript off; the page's filter box matches data-tags too.
+{% endcomment %}
+{% if project.tags %}
+<span class="project-tags">{% for tag in project.tags %}<a class="tag" href="{% url 'core:projects' %}?q={{ tag|urlencode }}">{{ tag }}</a>{% endfor %}</span>
+{% endif %}

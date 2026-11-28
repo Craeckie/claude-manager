@@ -90,7 +90,12 @@ def _truthy(value):
 @api_view("GET", "POST")
 def project_list(request, body):
     if request.method == "GET":
-        return services.list_projects(status=request.GET.get("status"), folder=request.GET.get("folder"))
+        return services.list_projects(
+            status=request.GET.get("status"),
+            folder=request.GET.get("folder"),
+            tag=request.GET.getlist("tag") or None,
+            q=request.GET.get("q"),
+        )
     return services.create_project(body), 201
 
 

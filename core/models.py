@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import re
 
 import markdown
@@ -180,6 +181,42 @@ def artifact_upload_path(instance, filename):
     return f"artifacts/idea-{instance.idea_id}/{get_valid_filename(filename)}"
 
 
+TAG_MAX_LENGTH = 40
+TAG_MAX_COUNT = 30
+_TAG_RE = re.compile(r"^[a-z0-9][a-z0-9:._+#-]*$")
+
+
+def normalize_tags(value):
+    """A project's tags as stored: lowercase, trimmed, deduplicated, sorted.
+
+    Takes a list of strings or one comma/newline-separated string (the edit form's
+    text box); inner whitespace becomes a dash. Raises ValueError, with a message fit
+    for a form error, on a non-string item or a tag that is overlong or has odd
+    characters. A tag is [a-z0-9][a-z0-9:._+#-]*, so ``type:android-app`` is legal.
+    """
+    if value is None or value == "":
+        return []
+    if isinstance(value, str):
+        value = re.split(r"[,\n]", value)
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("tags must be a list of strings or a comma-separated string")
+    tags = set()
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError(f"tag {item!r} is not a string")
+        tag = re.sub(r"\s+", "-", item.strip().lower())
+        if not tag:
+            continue
+        if len(tag) > TAG_MAX_LENGTH:
+            raise ValueError(f"tag {tag[:20]!r}... is longer than {TAG_MAX_LENGTH} characters")
+        if not _TAG_RE.match(tag):
+            raise ValueError(f"tag {tag!r} may only use letters, digits and : . _ + # -")
+        tags.add(tag)
+    if len(tags) > TAG_MAX_COUNT:
+        raise ValueError(f"at most {TAG_MAX_COUNT} tags per project")
+    return sorted(tags)
+
+
 def _signature(*parts):
     """Short, stable hash of a card's displayed state, compared by the board's poll."""
     return hashlib.sha1(repr(parts).encode()).hexdigest()[:12]
@@ -250,6 +287,14 @@ class Project(models.Model):
     name = models.CharField(max_length=200, unique=True)
     folder = models.CharField(max_length=200, unique=True)
     description = models.TextField(blank=True)
+    tags = models.JSONField(
+        default=list,
+        blank=True,
+        help_text=(
+            "Lowercase words for finding the project: one type:<x> tag plus topic and "
+            "alias words. Searchable with list_projects(tag=..., q=...)."
+        ),
+    )
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.IDEA)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -268,11 +313,24 @@ class Project(models.Model):
     def __str__(self):
         return self.name
 
+    def save(self, *args, **kwargs):
+        # Whatever the write path (form, admin, shell), tags are stored normalised.
+        self.tags = normalize_tags(self.tags)
+        super().save(*args, **kwargs)
+
     @property
     def root_path(self):
         # Every project is a folder under the workspace root; an idea prompt is
         # executed from the project root, so the prompt has to name it.
         return f"{settings.WORKSPACE_ROOT}/{self.folder}"
+
+    @property
+    def code_dir(self):
+        """"app" for a two-repo project (the code is the submodule `app/`), else "".
+
+        Tells an agent that found the folder where to `cd` for code work.
+        """
+        return "app" if os.path.exists(os.path.join(self.root_path, "app", ".git")) else ""
 
     @property
     def is_implemented(self):
@@ -337,7 +395,7 @@ class Project(models.Model):
         """
         return _signature(
             self.name, self.folder, self.description, self.status, self.git_status,
-            self.git_detail, self.git_checked_at, self.open_idea_counts,
+            self.git_detail, self.git_checked_at, self.open_idea_counts, self.tags,
         )
 
     def allowed_transitions(self):

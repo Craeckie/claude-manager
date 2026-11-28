@@ -48,6 +48,48 @@ PROJECT_FIELD_SCHEMAS = {
         "type": "string",
         "description": "Free-form summary of what the project is.",
     },
+    "tags": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": (
+            "Lowercase search words (letters, digits and : . _ + # -; at most 40 characters "
+            "each). Convention: one type:<x> tag (type:android-app, type:web-service, "
+            "type:cli, ...) plus topic and alias words. Replaces the whole list; "
+            "tags_add / tags_remove change it in place. A comma-separated string also works."
+        ),
+    },
+}
+
+PROJECT_UPDATE_OPTION_SCHEMAS = {
+    "tags_add": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Tags to add to the existing ones. Not combinable with tags.",
+    },
+    "tags_remove": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Tags to remove from the existing ones. Not combinable with tags.",
+    },
+}
+
+# list_projects filters, shared by the MCP tool and GET /api/projects/.
+PROJECT_SEARCH_SCHEMAS = {
+    "tag": {
+        "type": ["string", "array"],
+        "items": {"type": "string"},
+        "description": (
+            "Only projects that have this exact tag (case-insensitive); a list means all of them."
+        ),
+    },
+    "q": {
+        "type": "string",
+        "description": (
+            "Find a project by words: every word must occur in its folder, name, description "
+            "or a tag (plural-insensitive). Best matches first; a tag or folder hit ranks above "
+            "a description hit."
+        ),
+    },
 }
 
 IDEA_FIELD_SCHEMAS = {
@@ -207,6 +249,7 @@ PROJECT_SCHEMA = {
         "name": PROJECT_FIELD_SCHEMAS["name"],
         "folder": PROJECT_FIELD_SCHEMAS["folder"],
         "description": PROJECT_FIELD_SCHEMAS["description"],
+        "tags": PROJECT_FIELD_SCHEMAS["tags"],
         "status": {
             "type": "string",
             "enum": PROJECT_STATUS_VALUES,
@@ -235,6 +278,13 @@ PROJECT_SCHEMA = {
             "type": "string",
             "description": "Absolute path to the project's directory on disk.",
         },
+        "code_dir": {
+            "type": "string",
+            "description": (
+                "\"app\" when the code lives in the submodule app/ under root_path (a two-repo "
+                "project: cd there for code work), else an empty string."
+            ),
+        },
         "created_at": {"type": "string", "format": "date-time"},
         "updated_at": {"type": "string", "format": "date-time"},
         "allowed_transitions": {"type": "array", "items": TRANSITION_SCHEMA},
@@ -244,6 +294,7 @@ PROJECT_SCHEMA = {
         "name",
         "folder",
         "description",
+        "tags",
         "status",
         "status_display",
         "git_status",
@@ -251,6 +302,7 @@ PROJECT_SCHEMA = {
         "git_detail",
         "git_checked_at",
         "root_path",
+        "code_dir",
         "created_at",
         "updated_at",
         "allowed_transitions",

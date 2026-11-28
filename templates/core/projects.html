@@ -8,7 +8,7 @@
   script below hides non-matching rows as the box changes -- no request per keystroke.
 {% endcomment %}
 <form class="project-filter" method="get" action="{% url 'core:projects' %}" role="search">
-  <input type="search" name="q" value="{{ q }}" placeholder="Filter projects…"
+  <input type="search" name="q" value="{{ q }}" placeholder="Filter by name, folder or tag…"
          autocomplete="off" aria-label="Filter projects">
   {% if show_closed %}<input type="hidden" name="closed" value="1">{% endif %}
   <button type="submit">Filter</button>
@@ -62,7 +62,8 @@
       var shown = 0;
       rows.forEach(function (row) {
         var matches = !q || (row.dataset.name || '').toLowerCase().indexOf(q) !== -1
-          || (row.dataset.folder || '').toLowerCase().indexOf(q) !== -1;
+          || (row.dataset.folder || '').toLowerCase().indexOf(q) !== -1
+          || (row.dataset.tags || '').toLowerCase().indexOf(q) !== -1;
         row.hidden = !matches;
         if (matches) {
           shown += 1;

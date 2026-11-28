@@ -118,16 +118,26 @@ TOOLS = [
     {
         "name": "list_projects",
         "description": (
-            "List projects, optionally filtered by status or folder. Each returned "
-            "record carries allowed_transitions, the legal moves out of its current "
-            "status."
+            "List projects, optionally filtered by status, exact folder, tag or words. "
+            "To find the project a vague message is about (\"the recipe PDF thing\"), "
+            "pass q: every word must occur in a project's folder, name, description or "
+            "tags, best matches first -- one call instead of searching the disk; projects "
+            "live only at root_path (workspace root + folder), never elsewhere. tag keeps "
+            "projects with that exact tag (a list means all of them), e.g. \"type:cli\". "
+            "Each record carries tags, root_path, code_dir (\"app\" for a two-repo "
+            "project: its code is in the submodule app/) and allowed_transitions, the "
+            "legal moves out of its current status."
         ),
         "inputSchema": _object_schema(
-            {"status": PROJECT_STATUS_ARG, "folder": _project_fields["folder"]},
+            {
+                "status": PROJECT_STATUS_ARG,
+                "folder": _project_fields["folder"],
+                **schemas.PROJECT_SEARCH_SCHEMAS,
+            },
             [],
         ),
         "handler": lambda a: services.list_projects(
-            status=a.get("status"), folder=a.get("folder")
+            status=a.get("status"), folder=a.get("folder"), tag=a.get("tag"), q=a.get("q")
         ),
     },
     {
@@ -141,12 +151,16 @@ TOOLS = [
     },
     {
         "name": "create_project",
-        "description": "Create a new project.",
+        "description": (
+            "Create a new project. Give it a type:<x> tag plus topic/alias tags so it can "
+            "be found with list_projects(q=...)."
+        ),
         "inputSchema": _object_schema(
             {
                 "name": _project_fields["name"],
                 "folder": _project_fields["folder"],
                 "description": _project_fields["description"],
+                "tags": _project_fields["tags"],
             },
             ["name", "folder"],
         ),
@@ -155,8 +169,10 @@ TOOLS = [
     {
         "name": "update_project",
         "description": (
-            "Edit a project's name, folder, or description. Omitted fields are left "
-            "unchanged. Status is not writable here -- use transition_project."
+            "Edit a project's name, folder, description or tags. Omitted fields are left "
+            "unchanged. tags replaces the whole list; tags_add / tags_remove change it in "
+            "place (not combinable with tags). Status is not writable here -- use "
+            "transition_project."
         ),
         "inputSchema": _object_schema(
             {
@@ -164,6 +180,8 @@ TOOLS = [
                 "name": _project_fields["name"],
                 "folder": _project_fields["folder"],
                 "description": _project_fields["description"],
+                "tags": _project_fields["tags"],
+                **schemas.PROJECT_UPDATE_OPTION_SCHEMAS,
             },
             ["project"],
         ),

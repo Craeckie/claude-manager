@@ -95,10 +95,11 @@ def _project_create_body():
 
 def _project_update_body():
     return _write_body(
-        s.PROJECT_FIELD_SCHEMAS,
-        s.PROJECT_WRITE_FIELDS,
+        {**s.PROJECT_FIELD_SCHEMAS, **s.PROJECT_UPDATE_OPTION_SCHEMAS},
+        (*s.PROJECT_WRITE_FIELDS, *s.PROJECT_UPDATE_OPTION_SCHEMAS),
         [],
-        "Partial update -- send only the fields to change. status is not accepted; "
+        "Partial update -- send only the fields to change. tags replaces the list; "
+        "tags_add / tags_remove change it in place. status is not accepted; "
         "use POST .../transition/ instead.",
     )
 
@@ -130,10 +131,15 @@ def _paths():
             "get": {
                 "operationId": "list_projects",
                 "summary": "List projects",
-                "description": "All projects, optionally filtered by status or folder.",
+                "description": (
+                    "All projects, optionally filtered by status, folder, tag or words (q); "
+                    "q ranks the best matches first."
+                ),
                 "parameters": [
                     _query_param("status", "Filter by lifecycle status.", enum=s.PROJECT_STATUS_VALUES),
                     _query_param("folder", "Filter by exact folder name."),
+                    _query_param("tag", "Only projects with this exact tag; repeat the parameter to require several."),
+                    _query_param("q", s.PROJECT_SEARCH_SCHEMAS["q"]["description"]),
                 ],
                 "responses": {
                     "200": _response("The matching projects.", _array(_REF_PROJECT)),

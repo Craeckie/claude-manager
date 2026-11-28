@@ -4,7 +4,7 @@
   menu, so it carries #project-<pk>, and data-sig for the background poll.
 {% endcomment %}
 <li class="project-row project-status-{{ project.status }}" id="project-{{ project.pk }}"
-    data-name="{{ project.name }}" data-folder="{{ project.folder }}" data-sig="{{ project.head_signature }}"
+    data-name="{{ project.name }}" data-folder="{{ project.folder }}" data-tags="{{ project.tags|join:' ' }}" data-sig="{{ project.head_signature }}"
     {% if project.matches is False %}hidden{% endif %}>
   {% url 'core:project_transition' project.pk as project_transition_url %}
   <a class="project-row-name" href="{% url 'core:project_detail' project.folder %}">{{ project.name }}</a>
@@ -20,4 +20,5 @@
   <span class="project-open-counts">{% for label, n in counts %}{{ n }} {{ label }}{% if not forloop.last %} · {% endif %}{% endfor %}</span>
   {% endif %}
   {% endwith %}
+  {% include "core/_project_tags.html" %}
 </li>

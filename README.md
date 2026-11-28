@@ -97,12 +97,27 @@ python3 hooks/cm-lookup.py --selftest
 }
 ```
 
+The hook also names the project a prompt's words point at (folder, path, tags; each
+project once per session), so an agent does not search the disk for it. It reads the
+projects from `/api/projects/`, which sits next to the ideas endpoint `CM_API` names.
+
 The hook always exits 0; if the server is unreachable it injects a one-line note instead.
 Its per-session state lives in `~/.cache/cm-lookup/` (`CM_LOOKUP_STATE` overrides it).
 
 A workspace-level `CLAUDE.md` that tells agents to look up the matching idea first, store
 plans on it and record reports and commits makes the loop work; the MCP tool descriptions
 carry the same instructions.
+
+## Finding a project
+
+Projects carry `tags`: lowercase words (letters, digits and `: . _ + # -`) that make them
+findable. Convention, not enforced: one `type:<x>` tag (`type:android-app`,
+`type:web-service`, `type:cli`, `type:static-site`, ...) plus topic and alias words.
+`list_projects` (MCP) and `GET /api/projects/` take `tag` (exact, repeat to require several)
+and `q` (every word must occur in the folder, name, description or a tag, plural-insensitive;
+best matches first, tag and folder hits ahead of description hits). `update_project` takes
+`tags` (replace) or `tags_add` / `tags_remove`; the edit form takes a comma-separated list,
+and a tag chip filters the Projects view.
 
 ## Manual installation
 

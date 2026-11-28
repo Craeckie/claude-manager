@@ -402,7 +402,12 @@ def projects(request):
     rows = _project_board(page.show_closed)
     query_lower = query.lower()
     for project in rows:
-        project.matches = not query or query_lower in project.name.lower() or query_lower in project.folder.lower()
+        project.matches = (
+            not query
+            or query_lower in project.name.lower()
+            or query_lower in project.folder.lower()
+            or query_lower in " ".join(project.tags)
+        )
     groups = [
         ("With open ideas", [p for p in rows if p.has_open_idea and p.status not in CLOSED_PROJECT_STATUSES]),
         ("Without open ideas", [p for p in rows if not p.has_open_idea and p.status not in CLOSED_PROJECT_STATUSES]),

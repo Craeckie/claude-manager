@@ -7,6 +7,7 @@ surfaces in both places.
 
 import mimetypes
 import os
+import re
 import subprocess
 from datetime import datetime, timezone as dt_timezone
 from pathlib import Path
@@ -27,6 +28,7 @@ from .models import (
     REVISION_FIELDS,
     Screenshot,
     SCREENSHOT_EXTENSIONS,
+    normalize_tags,
 )
 
 STATUS_TIMEOUT_SECONDS = 5
@@ -162,6 +164,7 @@ def project_to_dict(project):
         "name": project.name,
         "folder": project.folder,
         "description": project.description,
+        "tags": list(project.tags),
         "status": project.status,
         "status_display": project.get_status_display(),
         "git_status": project.git_status,
@@ -169,6 +172,7 @@ def project_to_dict(project):
         "git_detail": project.git_detail,
         "git_checked_at": project.git_checked_at.isoformat() if project.git_checked_at else None,
         "root_path": project.root_path,
+        "code_dir": project.code_dir,
         "created_at": project.created_at.isoformat(),
         "updated_at": project.updated_at.isoformat(),
         "allowed_transitions": [
@@ -258,7 +262,54 @@ def idea_to_dict(idea, include_prompt=True):
     return data
 
 
-def list_projects(status=None, folder=None):
+def _word_stem(word):
+    # The narrow English-plural stemmer of hooks/cm-lookup.py (stem()); that script is
+    # standalone, so the rule is repeated here and the two must stay alike.
+    if word.endswith("ies") and len(word) > 4:
+        return word[:-3] + "y"
+    if (word.endswith("xes") or word.endswith("ches") or word.endswith("shes")) and len(word) > 4:
+        return word[:-2]
+    if word.endswith("s") and not word.endswith("ss") and len(word) > 3:
+        return word[:-1]
+    return word
+
+
+def _search_words(text):
+    return [w for w in re.split(r"[^\w]+", text.lower()) if w]
+
+
+# What a query word is worth, by where it hits: a tag or the folder says what the project
+# is, its name nearly as much, a description word only that it is mentioned.
+PROJECT_HIT_WEIGHTS = {"tags": 3, "folder": 3, "name": 2, "description": 1}
+
+
+def _project_fields_words(project):
+    fields = {
+        "tags": " ".join(project.tags),
+        "folder": project.folder,
+        "name": project.name,
+        "description": project.description,
+    }
+    return {field: {_word_stem(w) for w in _search_words(text)} for field, text in fields.items()}
+
+
+def _project_search_score(project, tokens):
+    """The summed weight of the best field each of `tokens` hits, or 0 if one hits none."""
+    fields = _project_fields_words(project)
+    total = 0
+    for token in tokens:
+        stem = _word_stem(token)
+        best = max((w for f, words in fields.items() if stem in words for w in [PROJECT_HIT_WEIGHTS[f]]), default=0)
+        if not best:
+            return 0
+        total += best
+    return total
+
+
+def list_projects(status=None, folder=None, tag=None, q=None):
+    """Projects, optionally filtered by status, exact folder, `tag` (one name or a list,
+    all must be present) and `q` (every word must hit the folder, name, description or a
+    tag; best matches first)."""
     qs = Project.objects.all()
     if status is not None:
         if status not in Project.Status.values:
@@ -266,7 +317,19 @@ def list_projects(status=None, folder=None):
         qs = qs.filter(status=status)
     if folder is not None:
         qs = qs.filter(folder=folder)
-    return [project_to_dict(p) for p in qs]
+    projects = list(qs)
+    if tag:
+        try:
+            wanted = normalize_tags([tag] if isinstance(tag, str) else tag)
+        except ValueError as exc:
+            raise Invalid(str(exc))
+        projects = [p for p in projects if set(wanted) <= set(p.tags)]
+    tokens = _search_words(q) if q else []
+    if tokens:
+        scored = [(_project_search_score(p, tokens), p) for p in projects]
+        # sorted() is stable, so equal scores keep the default recency order.
+        projects = [p for s, p in sorted(((s, p) for s, p in scored if s), key=lambda sp: -sp[0])]
+    return [project_to_dict(p) for p in projects]
 
 
 def get_project(ref):
@@ -280,10 +343,36 @@ def create_project(data):
     return project_to_dict(project)
 
 
+# update_project options that change `tags` without re-sending the whole list.
+PROJECT_UPDATE_OPTIONS = ("tags_add", "tags_remove")
+
+
+def _changed_tags(project, data, options):
+    """The tag list after tags_add / tags_remove, or None when neither was given."""
+    if not options:
+        return None
+    if "tags" in data:
+        raise Invalid("tags cannot be combined with tags_add or tags_remove; pick one")
+    for name, value in options.items():
+        if not isinstance(value, list) or not all(isinstance(t, str) for t in value):
+            raise Invalid(f"{name} must be a list of tag names")
+    try:
+        add = normalize_tags(options.get("tags_add", []))
+        remove = set(normalize_tags(options.get("tags_remove", [])))
+    except ValueError as exc:
+        raise ValidationFailed({"tags": [str(exc)]})
+    return sorted((set(project.tags) | set(add)) - remove)
+
+
 def update_project(ref, data):
     _reject_status_write(data, "transition_project")
+    options = {k: data[k] for k in PROJECT_UPDATE_OPTIONS if k in data}
+    data = {k: v for k, v in data.items() if k not in PROJECT_UPDATE_OPTIONS}
     _reject_unknown_keys(data, ProjectForm.Meta.fields)
     project = _resolve_project(ref)
+    tags = _changed_tags(project, data, options)
+    if tags is not None:
+        data = {**data, "tags": tags}
     project = _apply_partial(project, ProjectForm, ProjectForm.Meta.fields, data)
     return project_to_dict(project)
 

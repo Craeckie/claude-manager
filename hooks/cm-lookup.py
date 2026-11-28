@@ -13,6 +13,9 @@ Registered for two events in ~/.claude/settings.json:
                        matches. An id already injected in this session is not
                        injected again. The model is told to get_idea the record
                        it needs, so full text is only fetched for that idea.
+                       On every prompt it also names the project (folder, path,
+                       tags) the prompt's words point at (#738), so nobody
+                       searches the disk for it; each project once per session.
 
 Per-session state (prompt count, injected ids) lives in STATE_DIR, keyed by the
 harness's session_id; SessionStart clears the injected ids, since after a
@@ -38,10 +41,13 @@ API_BASE = os.environ.get("CM_API", "http://localhost:8000/api/ideas/")
 # An older server ignores the parameter and sends full records, which short()
 # still reads, so the hook works on either side of a redeploy.
 API = API_BASE + "?open=1&full=0"
+# The projects endpoint sits next to the ideas one (.../api/ideas/ -> .../api/projects/).
+PROJECTS_API = API_BASE.rstrip("/").rsplit("/", 1)[0] + "/projects/"
 STATE_DIR = Path(os.environ.get("CM_LOOKUP_STATE", Path.home() / ".cache" / "cm-lookup"))
 STATE_MAX_AGE_SECONDS = 7 * 24 * 3600
 TIMEOUT = 3
 MAX_MATCHES = 5
+MAX_PROJECT_MATCHES = 3
 FUZZY_THRESHOLD = 0.8
 
 STOPWORDS = {
@@ -51,11 +57,27 @@ STOPWORDS = {
     "der", "die", "das", "und", "ein", "eine", "mit", "für", "von", "bitte",
     "ich", "wir", "mal", "noch", "auch", "bei", "auf", "zum", "zur",
 }
+# Words too generic to point at a project (only used for the project match).
+PROJECT_STOPWORDS = {"thing", "things", "stuff", "project", "projects", "folder", "work", "type", "code"}
 
 
 def fetch_open_ideas():
     with urllib.request.urlopen(API, timeout=TIMEOUT) as resp:
         return json.load(resp)
+
+
+def fetch_projects():
+    with urllib.request.urlopen(PROJECTS_API, timeout=TIMEOUT) as resp:
+        return [
+            {
+                "folder": p["folder"],
+                "name": p.get("name", ""),
+                "tags": p.get("tags") or [],
+                "root_path": p.get("root_path", ""),
+                "code_dir": p.get("code_dir", ""),
+            }
+            for p in json.load(resp)
+        ]
 
 
 def fetch_idea(idea_id):
@@ -155,12 +177,74 @@ def prune_state():
         pass
 
 
+def project_haystack(project):
+    """(strong, weak, whole) for one project. strong: stems of the words in its folder,
+    name and topic tags; weak: stems of its `type:` tags' words (generic -- "android",
+    "app" -- so they count half); whole: its folder and tags as written, so a short alias
+    tag like "th" can be hit by a two-letter word."""
+    strong, weak = set(), set()
+    tags = [t.lower() for t in project.get("tags", [])]
+    for text in (project["folder"], project.get("name", ""), *[t for t in tags if not t.startswith("type:")]):
+        strong |= {stem(w) for w in words(text)}
+    for tag in tags:
+        if tag.startswith("type:"):
+            weak |= {stem(w) for w in words(tag[len("type:"):])}
+    whole = {project["folder"].lower(), *tags}
+    return strong, weak - strong, whole
+
+
+def project_matches(projects, text):
+    """The projects a prompt's words point at, best first, or [] when nothing is clear.
+
+    Every token that is a word of a project's folder, name or topic tag counts 1 (a
+    `type:` tag word 0.5). Like the idea matcher, a prompt of more than two words needs
+    two tokens' worth; and when more than MAX_PROJECT_MATCHES projects tie it is too vague
+    to name any (a word that tags five projects)."""
+    tokens = [w for w in words(text) if w not in STOPWORDS and w not in PROJECT_STOPWORDS and not w.isdigit()]
+    if not tokens:
+        return []
+    scored = []
+    for project in projects:
+        strong, weak, whole = project_haystack(project)
+        total, strong_hits = 0.0, 0
+        for tok in set(tokens):
+            if len(tok) <= 2:
+                hit = 1.0 if tok in whole else 0.0
+            elif stem(tok) in strong or tok in whole:
+                hit = 1.0
+            elif stem(tok) in weak:
+                hit = 0.5
+            else:
+                hit = 0.0
+            total += hit
+            strong_hits += hit == 1.0
+        # Generic type words ("android", "app") only top up a topic/folder/name hit.
+        if strong_hits:
+            scored.append((total, project))
+    if not scored:
+        return []
+    scored.sort(key=lambda t: (-t[0], t[1]["folder"]))
+    best = scored[0][0]
+    if best < _prompt_threshold(tokens):
+        return []
+    near = [p for s, p in scored if s >= best - 0.5]
+    return near if len(near) <= MAX_PROJECT_MATCHES else []
+
+
+def project_line(project):
+    where = project.get("root_path") or project["folder"]
+    code = f", code in {project['code_dir']}/" if project.get("code_dir") else ""
+    tags = f" — tags {', '.join(project['tags'])}" if project.get("tags") else ""
+    return f"- {project['folder']} ({where}{code}){tags}"
+
+
 def session_start(ideas, session_id=None):
     # A compaction keeps the session id but drops what was injected earlier, so
     # the dedupe set starts over; the prompt count does not (the conversation
     # has not restarted, so fuzzy matching stays off).
     state = load_state(session_id)
     state["injected"] = []
+    state["injected_projects"] = []
     save_state(session_id, state)
     prune_state()
     projects = {i["project_folder"] for i in ideas}
@@ -173,15 +257,25 @@ def session_start(ideas, session_id=None):
 
 def prompt_submit(ideas, prompt, session_id=None):
     state = load_state(session_id)
-    text = prompt_context(ideas, prompt, state, fetch_idea)
+    text = prompt_context(ideas, prompt, state, fetch_idea, lambda: cached_projects(state))
     save_state(session_id, state)
     if text:
         emit("UserPromptSubmit", text)
 
 
-def prompt_context(ideas, prompt, state, fetch):
+def cached_projects(state):
+    """The project list, fetched once per session and kept in the session state."""
+    if "projects" not in state:
+        try:
+            state["projects"] = fetch_projects()
+        except Exception:
+            return []  # not cached: the next prompt tries again
+    return state["projects"]
+
+
+def prompt_context(ideas, prompt, state, fetch, get_projects=lambda: []):
     """The text to inject for one prompt, or None. Updates `state` in place:
-    counts the prompt and records every id it injects."""
+    counts the prompt and records every id (and project) it injects."""
     stripped = prompt.strip()
     if not stripped or stripped.startswith("/"):
         return None
@@ -224,19 +318,33 @@ def prompt_context(ideas, prompt, state, fetch):
                 matches.append(by_id.get(iid) or fetch(iid))
             except Exception:
                 pass
-    elif first:
-        matches = fuzzy_matches(ideas, stripped)
     else:
-        return None
+        matches = fuzzy_matches(ideas, stripped) if first else []
     matches = [i for i in matches if i["id"] not in injected]
-    if not matches:
-        return None
-    state["injected"] = sorted(injected | {i["id"] for i in matches})
-    header = (
-        f"claude-manager: {len(matches)} idea(s) match this message. If one is what it means, "
-        "call get_idea on it and work on that record; if none fits, say so."
-    )
-    return "\n".join([header] + [short(i) for i in matches])
+    out = []
+    if matches:
+        state["injected"] = sorted(injected | {i["id"] for i in matches})
+        out.append(
+            f"claude-manager: {len(matches)} idea(s) match this message. If one is what it means, "
+            "call get_idea on it and work on that record; if none fits, say so."
+        )
+        out.extend(short(i) for i in matches)
+    if not ids:
+        # An explicit #id names its project already; otherwise name the one the words point at.
+        seen = set(state.get("injected_projects", []))
+        try:
+            candidates = project_matches(get_projects(), stripped)
+        except Exception:  # the hook must never block a prompt
+            candidates = []
+        hits = [p for p in candidates if p["folder"] not in seen]
+        if hits:
+            state["injected_projects"] = sorted(seen | {p["folder"] for p in hits})
+            out.append(
+                "claude-manager: project match -- work in the listed folder; never search the disk "
+                "for a project (list_projects(q=...) finds others):"
+            )
+            out.extend(project_line(p) for p in hits)
+    return "\n".join(out) or None
 
 
 def fuzzy_matches(ideas, text):
@@ -328,6 +436,49 @@ def selftest():
     check(out and "#241" in out and "AskUserQuestion" in out, f"bare project name always lists, got {out!r}")
     check(has_plan({"plan": "x"}) and not has_plan({"has_plan": False, "plan": "x"}),
           "has_plan must prefer the row flag and fall back to a full record's plan")
+
+    # #738: the project match, on every prompt and not just the first.
+    def proj(folder, name, tags, code_dir=""):
+        return {"folder": folder, "name": name, "tags": tags, "root_path": f"/ws/{folder}", "code_dir": code_dir}
+
+    projects = [
+        proj("recipe-pdf", "Recipe PDF generator", ["recipes", "pdf", "type:web-service"]),
+        proj("cook-notes", "Cooking notes", ["recipes", "django", "type:web-service"]),
+        proj("thermo", "Thermostat control", ["th", "thermostat", "heating", "type:infra"]),
+        proj("parcel-watch", "Parcel tracker", ["shipping", "type:android-app"], "app"),
+        proj("skywatch", "Weather", ["weather", "type:android-app"], "app"),
+        proj("beatbox", "BeatBox", ["music", "type:android-app"], "app"),
+    ]
+
+    def pm(text):
+        return [p["folder"] for p in project_matches(projects, text)]
+
+    check(pm("the recipe PDF thing") == ["recipe-pdf"], f"two topic words: {pm('the recipe PDF thing')}")
+    check(pm("my TH heating automation") == ["thermo"], f"alias + topic: {pm('my TH heating automation')}")
+    check(pm("heating") == ["thermo"], f"one-word topic: {pm('heating')}")
+    check(pm("the parcel app") == ["parcel-watch"], f"plural stem + weak type word: {pm('the parcel app')}")
+    check(pm("recipes") == ["cook-notes", "recipe-pdf"], f"a tag shared by two projects names both, got {pm('recipes')}")
+    check(pm("android app") == [], f"generic type words alone must not name a project, got {pm('android app')}")
+    check(pm("please fix the typo in the readme and push it") == [], "common words must not match")
+    check(pm("I thought about the weather yesterday while we were rewriting the whole importer and its tests")
+          == [], "one incidental topic word in a long prompt must not match")
+    check(pm("th") == ["thermo"], "a two-letter alias matches only as a whole tag")
+    check(pm("the th thing") == ["thermo"], f"alias in a short prompt, got {pm('the th thing')}")
+    check(pm("shall we") == [], "stopword-ish short prompt")
+
+    state = {"prompts": 3, "injected": []}
+    out = prompt_context(open_ideas, "the recipe PDF thing", state, fake_fetch, lambda: projects)
+    check(out and "recipe-pdf (/ws/recipe-pdf)" in out, f"project line on a later prompt, got {out!r}")
+    out = prompt_context(open_ideas, "the recipe PDF thing again", state, fake_fetch, lambda: projects)
+    check(out is None, f"a project is injected once per session, got {out!r}")
+    out = prompt_context(open_ideas, "the parcel app", state, fake_fetch, lambda: projects)
+    check(out and "code in app/" in out, f"two-repo hint, got {out!r}")
+    out = prompt_context(open_ideas, "#244 the recipe PDF thing", {"prompts": 3, "injected": []}, fake_fetch,
+                         lambda: projects)
+    check(out and "project match" not in out, f"an explicit #id skips the project match, got {out!r}")
+    out = prompt_context(open_ideas, "the heating thing", {"prompts": 3, "injected": []}, fake_fetch,
+                         lambda: (_ for _ in ()).throw(RuntimeError("down")))
+    check(out is None, f"a failing project source must degrade to nothing, got {out!r}")
 
     if failures:
         for f in failures:

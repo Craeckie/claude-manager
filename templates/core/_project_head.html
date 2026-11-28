@@ -28,6 +28,7 @@
        hx-target="#project-{{ project.pk }}" hx-swap="outerHTML" class="admin-link">Edit</a>
     <a class="admin-link" href="{% url 'admin:core_project_change' project.pk %}">Admin</a>
   </div>
+  {% include "core/_project_tags.html" %}
   {% if project.description %}
   <p class="description">{{ project.description|linebreaksbr }}</p>
   {% endif %}

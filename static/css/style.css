@@ -1583,7 +1583,8 @@ li.project-row:hover {
 }
 
 li.project-row .status-menu,
-li.project-row .git-status {
+li.project-row .git-status,
+li.project-row .project-tags {
     position: relative;
     z-index: 1;
 }
@@ -2000,4 +2001,45 @@ li.ideas-empty {
     padding: 0.5rem 0.75rem;
     border: 1px solid var(--color-accent);
     border-radius: 6px;
+}
+
+/* Project tags (#738): small chips after a project's row / header, each a filter link. */
+.project-tags {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+}
+
+.project-tags .tag {
+    font-size: 0.75rem;
+    line-height: 1.4;
+    padding: 0 0.45rem;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    color: inherit;
+    opacity: 0.65;
+    text-decoration: none;
+}
+
+.project-tags .tag:hover {
+    opacity: 1;
+    color: var(--color-accent);
+}
+
+li.project-row .project-tags {
+    flex-basis: 100%;
+}
+
+.project-detail > .project-tags {
+    display: flex;
+    margin: 0.25rem 0 0.5rem 0;
+}
+
+/* The tag line spans the row but only the chips take clicks; the rest is the row's link. */
+li.project-row .project-tags {
+    pointer-events: none;
+}
+
+li.project-row .project-tags .tag {
+    pointer-events: auto;
 }

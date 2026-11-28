@@ -1,6 +1,28 @@
 from django import forms
 
-from .models import Idea, Project
+from .models import Idea, Project, normalize_tags
+
+
+class TagsField(forms.Field):
+    """A project's tags: a list from the API/MCP, or the edit form's comma-separated text."""
+
+    widget = forms.TextInput
+
+    def __init__(self, *args, encoder=None, decoder=None, **kwargs):
+        # JSONField.formfield passes its JSON encoder/decoder; a tag list needs neither.
+        super().__init__(*args, **kwargs)
+
+    def prepare_value(self, value):
+        return ", ".join(value) if isinstance(value, (list, tuple)) else value
+
+    def to_python(self, value):
+        try:
+            return normalize_tags(value)
+        except ValueError as exc:
+            raise forms.ValidationError(str(exc))
+
+    def has_changed(self, initial, data):
+        return normalize_tags(initial) != self.clean(data)
 
 
 class IdeaForm(forms.ModelForm):
@@ -69,4 +91,5 @@ class IdeaCreateForm(IdeaForm):
 class ProjectForm(forms.ModelForm):
     class Meta:
         model = Project
-        fields = ["name", "folder", "description"]
+        fields = ["name", "folder", "description", "tags"]
+        field_classes = {"tags": TagsField}
