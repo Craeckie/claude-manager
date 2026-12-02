@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from unittest import mock
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
@@ -544,6 +544,30 @@ class CaseIsProjectTests(TestCase):
         self.assertNotIn("uploaded-logs</option>", html)
         self.assertNotIn("toolbox", html)
         # Projects (by folder, case-insensitive order) first, then the rest.
+        self.assertEqual(
+            _picker_options(html), ["MusicBox", "router", "2025-01-15-old"]
+        )
+
+    def test_each_option_carries_its_last_activity(self):
+        from core.models import Project
+
+        self._seed_cases()
+        Project.objects.filter(folder="router").order_by().update(
+            updated_at=datetime(2020, 1, 1, tzinfo=timezone.utc)
+        )
+        html = self.client.get("/redact/").content.decode()
+        stamps = dict(
+            re.findall(r'<option value="([^"]+)" data-activity="(\d+)"', html)
+        )
+        # router: its newest log (naive server-local time) beats the stale project edit.
+        log_time = datetime(2025, 1, 15, 20, 15).astimezone()
+        self.assertEqual(int(stamps["router"]), int(log_time.timestamp()))
+        # MusicBox has no logs; its project activity (just created) counts.
+        project = Project.objects.get(folder="MusicBox")
+        self.assertEqual(int(stamps["MusicBox"]), int(project.last_activity.timestamp()))
+        # A case that is no project still gets its last log's time.
+        self.assertIn("2025-01-15-old", stamps)
+        # The scrape contract still holds: value first, every option found.
         self.assertEqual(
             _picker_options(html), ["MusicBox", "router", "2025-01-15-old"]
         )

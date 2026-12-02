@@ -205,15 +205,26 @@ def case_logs(case_name: str) -> list[dict]:
 def picker_cases() -> tuple[list[dict], list[dict]]:
     """The picker's two groups: every project (with its case folder's log count
     and last arrival, when it has one), then every other existing case, most
-    recently used first."""
+    recently used first.
+
+    Each entry's `activity` is an aware datetime: the later of the last log's
+    arrival and, for a project, its last activity in the idea tracker (its own
+    edit or any idea change). Upload clients sort their case list by it."""
+    from core.models import Project  # redact has no models of its own
+
     existing = set(list_cases())
+    project_activity = dict(Project.objects.values_list("folder", "last_activity"))
 
     def entry(name):
         logs = case_logs(name) if name in existing else []
+        last = logs[0]["time"] if logs else None
+        # Log times are naive server-local; astimezone() reads them that way.
+        stamps = [t for t in (last and last.astimezone(), project_activity.get(name)) if t]
         return {
             "name": name,
             "count": len(logs),
-            "last": logs[0]["time"] if logs else None,
+            "last": last,
+            "activity": max(stamps) if stamps else None,
         }
 
     folders = project_folders()

@@ -31,21 +31,22 @@
     Upload clients may scrape this select for the case list (the block from
     id="redact-case-select" to </select>, then every <option value="...">), so
     keep the id, keep value as each option's first attribute in double quotes,
-    and keep the blank option's value empty.
+    and keep the blank option's value empty. data-activity (epoch seconds of the
+    case's last log or project activity) is what clients sort by.
   {% endcomment %}
   <select name="case" id="redact-case-select" onchange="this.form.submit()">
     <option value="">— choose a project or case —</option>
     {% if project_cases %}
     <optgroup label="Projects">
       {% for c in project_cases %}
-      <option value="{{ c.name }}"{% if c.name == selected_case %} selected{% endif %}>{{ c.name }}{% if c.count %} ({{ c.count }} log{{ c.count|pluralize }}, last {{ c.last|date:"Y-m-d" }}){% endif %}</option>
+      <option value="{{ c.name }}"{% if c.name == selected_case %} selected{% endif %}{% if c.activity %} data-activity="{{ c.activity|date:"U" }}"{% endif %}>{{ c.name }}{% if c.count %} ({{ c.count }} log{{ c.count|pluralize }}, last {{ c.last|date:"Y-m-d" }}){% endif %}</option>
       {% endfor %}
     </optgroup>
     {% endif %}
     {% if other_cases %}
     <optgroup label="Other cases">
       {% for c in other_cases %}
-      <option value="{{ c.name }}"{% if c.name == selected_case %} selected{% endif %}>{{ c.name }}{% if c.count %} ({{ c.count }} log{{ c.count|pluralize }}, last {{ c.last|date:"Y-m-d" }}){% endif %}</option>
+      <option value="{{ c.name }}"{% if c.name == selected_case %} selected{% endif %}{% if c.activity %} data-activity="{{ c.activity|date:"U" }}"{% endif %}>{{ c.name }}{% if c.count %} ({{ c.count }} log{{ c.count|pluralize }}, last {{ c.last|date:"Y-m-d" }}){% endif %}</option>
       {% endfor %}
     </optgroup>
     {% endif %}
