@@ -1927,6 +1927,84 @@ li.ideas-empty {
     font-size: 0.85rem;
 }
 
+.redact-paste h2 {
+    font-size: 1.1rem;
+    margin: 1rem 0 0.5rem;
+}
+
+.redact-paste textarea,
+.redact-paste .redact-result textarea {
+    width: 100%;
+    font-family: ui-monospace, monospace;
+    font-size: 0.85rem;
+    box-sizing: border-box;
+}
+
+.redact-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.redact-actions label {
+    margin-left: auto;
+}
+
+.redact-own {
+    margin: 1rem 0;
+}
+
+.redact-own summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.redact-own-list {
+    list-style: none;
+    padding: 0;
+    margin: 0.5rem 0;
+}
+
+.redact-own-list li {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.2rem 0;
+}
+
+.redact-own-list label {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    min-width: 0;
+}
+
+.redact-own-list code {
+    word-break: break-all;
+}
+
+.redact-own-kind {
+    font-size: 0.75rem;
+    opacity: 0.7;
+    min-width: 3rem;
+}
+
+.redact-own-form {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.redact-own-form input {
+    flex: 1;
+    min-width: 0;
+}
+
+.redact-warning:empty {
+    display: none;
+}
+
 .redact-optional {
     font-weight: 400;
     opacity: 0.7;

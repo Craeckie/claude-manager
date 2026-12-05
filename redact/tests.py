@@ -2293,6 +2293,34 @@ class PreviewViewTests(TestCase):
         self.assertNotIn("desk1-desktop", text)
         self.assertEqual(state.load_hosts("proj"), ["desk1-desktop"])
 
+    def test_the_page_carries_the_paste_section_and_its_script(self):
+        # idea 785: the JS paste flow needs these hooks and the preview URL.
+        html = self.client.get("/redact/").content.decode()
+        for hook in ('id="redact-paste"', 'data-preview-url="/redact/preview/"',
+                     'id="redact-preview-btn"', 'id="redact-upload-btn"',
+                     'id="redact-own"', "js/redact.js"):
+            self.assertIn(hook, html)
+        # The JS-off fallback form is still there.
+        self.assertIn('name="content"', html)
+
+    def test_hosts_param_redacts_names_for_this_run_only(self):
+        state.save_hosts("proj", ["desk1-desktop"])
+        body = "Jan 15 desk1-desktop and box7-lab cron[1]: hi\n"
+        text = self._preview(body, query="?case=proj&hosts=box7-lab%0Aother-name").json()["text"]
+        self.assertNotIn("desk1-desktop", text)
+        self.assertNotIn("box7-lab", text)
+        # Not merged into the case: the stored names are unchanged.
+        self.assertEqual(state.load_hosts("proj"), ["desk1-desktop"])
+        # Nor remembered for the next call.
+        self.assertIn("box7-lab", self._preview(body, query="?case=proj").json()["text"])
+
+    def test_hosts_param_without_a_case_leaves_no_state_behind(self):
+        body = "Jan 15 box7-lab cron[1]: hi\n"
+        text = self._preview(body, query="?hosts=box7-lab").json()["text"]
+        self.assertNotIn("box7-lab", text)
+        self.assertEqual(state.load_hosts(state.PREVIEW_KEY), [])
+        self.assertEqual(self._tree(), [])
+
     def test_missing_csrf_token_is_a_403(self):
         strict = Client(enforce_csrf_checks=True)
         self.assertEqual(self._preview(client=strict).status_code, 403)

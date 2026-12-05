@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Redact logs{% endblock %}
 
@@ -94,6 +95,61 @@
     <input type="file" id="redact-file-input" multiple>
   </div>
 
+  {% comment %}
+    The JS paste section (static/js/redact.js shows it; without JS the <noscript> form
+    below is what works). Own words and expressions live in this browser's localStorage and
+    are sent only as per-request headers.
+  {% endcomment %}
+  <section class="redact-paste" id="redact-paste" hidden data-preview-url="{% url 'redact:preview' %}">
+    <h2>Paste text</h2>
+    <div class="redact-field">
+      <label for="redact-paste-text">Log text</label>
+      <textarea id="redact-paste-text" rows="10" spellcheck="false"
+                placeholder="paste the log text here, or use the Paste button"></textarea>
+    </div>
+    <div class="redact-actions">
+      <button type="button" id="redact-paste-clip" hidden>Paste</button>
+      <button type="button" id="redact-paste-clear">Clear</button>
+      <label for="redact-paste-profile">Log type</label>
+      <select id="redact-paste-profile">
+        <option value="auto">Auto</option>
+        <option value="build">Build log</option>
+        <option value="default">Other</option>
+      </select>
+      <button type="button" id="redact-preview-btn">Redact &amp; copy</button>
+      <button type="button" id="redact-upload-btn">Upload</button>
+    </div>
+    <p class="redact-hint"><strong>Redact &amp; copy</strong> shows the redacted text here and
+       saves nothing. <strong>Upload</strong> saves it to the case above, like a dropped file.
+       Both use the case's salt and the names box.</p>
+    <div class="redact-result" id="redact-preview-out" hidden>
+      <p id="redact-preview-status"></p>
+      <p class="redact-warning" id="redact-preview-warning" role="alert"></p>
+      <p id="redact-preview-leak"></p>
+      <textarea id="redact-preview-text" rows="12" readonly spellcheck="false"
+                aria-label="Redacted text"></textarea>
+      <p><button type="button" id="redact-copy-btn" disabled>Copy</button></p>
+    </div>
+  </section>
+
+  <details class="redact-own" id="redact-own" hidden>
+    <summary>Own words and expressions <span class="redact-optional" id="redact-own-count"></span></summary>
+    <p class="redact-hint">Words and regular expressions of your own become
+       <code>[TERM-xxxxxx]</code> in every redaction below. They stay in this browser only
+       and are sent with each request, never stored on the server. Tick to switch one on or off.</p>
+    <ul class="redact-own-list" id="redact-own-list"></ul>
+    <div class="redact-own-form" id="redact-own-form">
+      <select id="redact-own-kind" aria-label="Kind">
+        <option value="word">Word</option>
+        <option value="regex">Regex</option>
+      </select>
+      <input type="text" id="redact-own-value" aria-label="Word or expression" autocomplete="off"
+             placeholder="a name, project word or expression">
+      <button type="button" id="redact-own-add">Add</button>
+    </div>
+    <p class="redact-warning" id="redact-own-error" role="alert"></p>
+  </details>
+
   <noscript>
   <div class="redact-field">
     <label for="redact-filename">Filename (for the destination log)</label>
@@ -113,97 +169,7 @@
 {% endif %}
 </ul>
 
-<script>
-(function () {
-  var dropzone = document.getElementById("redact-dropzone");
-  var fileInput = document.getElementById("redact-file-input");
-  var results = document.getElementById("redact-results");
-  var caseInput = document.getElementById("redact-case");
-  var hostsInput = document.getElementById("redact-hosts");
-  if (!dropzone) return;
-
-  function uploadOne(file) {
-    var params = new URLSearchParams({
-      case: caseInput.value.trim(),
-      hosts: hostsInput.value.trim(),
-    });
-    var url = dropzone.dataset.uploadUrl + "?" + params.toString();
-    return fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "X-Filename": file.name,
-        "X-CSRFToken": dropzone.dataset.csrf,
-      },
-      body: file,
-    })
-      .then(function (resp) {
-        return resp.text().then(function (html) {
-          if (!resp.ok) {
-            // A 400 carries {"error": ...} (a reserved case name, an archive);
-            // shown as text, since it can echo what was typed into the field.
-            var message = String(resp.status);
-            try { message = JSON.parse(html).error || message; } catch (e) {}
-            var li = document.createElement("li");
-            li.className = "redact-result redact-result-error";
-            var strong = document.createElement("strong");
-            strong.textContent = "Failed (" + file.name + "):";
-            li.appendChild(strong);
-            li.appendChild(document.createTextNode(" " + message));
-            results.insertBefore(li, results.firstChild);
-            return;
-          }
-          results.insertAdjacentHTML("afterbegin", html);
-          // Adopt the case the SERVER resolved, so the rest of this batch lands in
-          // the same folder under the same salt. Without this each file would mint
-          // its own timestamp and a drop straddling a minute tick would split across
-          // two cases with two salts -- tokens that no longer correlate, which is
-          // the exact failure this whole feature exists to prevent. Reading it back
-          // from the response rather than computing it here also keeps the browser's
-          // clock and date out of it.
-          var first = results.firstElementChild;
-          if (first && first.dataset.case) caseInput.value = first.dataset.case;
-        });
-      })
-      .catch(function (err) {
-        results.insertAdjacentHTML(
-          "afterbegin",
-          '<li class="redact-result redact-result-error"><strong>Failed (' +
-            file.name + "):</strong> " + err + "</li>"
-        );
-      });
-  }
-
-  function handleFiles(files) {
-    // Sequential, not Array.forEach: the first response is what fixes the case name
-    // for every file after it. Firing them in parallel would race that.
-    Array.prototype.reduce.call(
-      files,
-      function (chain, file) {
-        return chain.then(function () { return uploadOne(file); });
-      },
-      Promise.resolve()
-    );
-  }
-
-  dropzone.addEventListener("dragover", function (e) {
-    e.preventDefault();
-    dropzone.classList.add("redact-dropzone-active");
-  });
-  dropzone.addEventListener("dragleave", function () {
-    dropzone.classList.remove("redact-dropzone-active");
-  });
-  dropzone.addEventListener("drop", function (e) {
-    e.preventDefault();
-    dropzone.classList.remove("redact-dropzone-active");
-    if (e.dataTransfer && e.dataTransfer.files) handleFiles(e.dataTransfer.files);
-  });
-  fileInput.addEventListener("change", function () {
-    handleFiles(fileInput.files);
-    fileInput.value = "";
-  });
-})();
-</script>
+<script src="{% static 'js/redact.js' %}"></script>
 
 {% endif %}
 {% endblock %}

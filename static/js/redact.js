@@ -1,0 +1,401 @@
+// The /redact/ screen (templates/redact/index.html): drop files, paste text, own words.
+//
+// Nothing here ever sees a stored copy of the text: the pasted text goes to the server as a
+// raw body (preview or upload), exactly like a dropped file. The user's own words and
+// regexes live in this browser's localStorage only and travel as the X-Redact-Terms /
+// X-Redact-Patterns headers of each request (base64 of a UTF-8 JSON list), like the
+// log-uploader app. The server never stores or logs them.
+(function () {
+  "use strict";
+
+  var dropzone = document.getElementById("redact-dropzone");
+  if (!dropzone) return;
+
+  var fileInput = document.getElementById("redact-file-input");
+  var results = document.getElementById("redact-results");
+  var caseInput = document.getElementById("redact-case");
+  var hostsInput = document.getElementById("redact-hosts");
+  var csrf = dropzone.dataset.csrf;
+
+  var STORAGE_KEY = "redact.custom-entries";
+  var MAX_LENGTH = 1024; // the server's limit; it answers 400 for more
+
+  // ---- own words and regexes --------------------------------------------------------
+
+  var entries = loadEntries();
+
+  function loadEntries() {
+    try {
+      var raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+      if (!Array.isArray(raw)) return [];
+      return raw.filter(function (e) {
+        return e && (e.type === "word" || e.type === "regex") &&
+          typeof e.value === "string" && e.value.trim() !== "";
+      }).map(function (e) {
+        return { type: e.type, value: e.value, enabled: e.enabled !== false };
+      });
+    } catch (e) {
+      return []; // damaged storage gives an empty list, not a broken page
+    }
+  }
+
+  function saveEntries() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); } catch (e) { /* private mode */ }
+  }
+
+  function b64Json(list) {
+    var bytes = new TextEncoder().encode(JSON.stringify(list));
+    var bin = "";
+    bytes.forEach(function (b) { bin += String.fromCharCode(b); });
+    return btoa(bin);
+  }
+
+  // The headers for the enabled entries, or for an explicit {terms, patterns} (the regex check).
+  function entryHeaders(only) {
+    var terms, patterns;
+    if (only) {
+      terms = only.terms || [];
+      patterns = only.patterns || [];
+    } else {
+      var on = entries.filter(function (e) { return e.enabled; });
+      terms = on.filter(function (e) { return e.type === "word"; }).map(function (e) { return e.value; });
+      patterns = on.filter(function (e) { return e.type === "regex"; }).map(function (e) { return e.value; });
+    }
+    var headers = {};
+    if (terms.length) headers["X-Redact-Terms"] = b64Json(terms);
+    if (patterns.length) headers["X-Redact-Patterns"] = b64Json(patterns);
+    return headers;
+  }
+
+  function wordProblem(value) {
+    var v = value.trim();
+    if (!v) return "Enter a word or phrase.";
+    if (v.length > MAX_LENGTH) return "Longer than " + MAX_LENGTH + " characters.";
+    if (/[\r\n]/.test(v)) return "A word or phrase stays on one line.";
+    if (entries.some(function (e) { return e.type === "word" && e.value.toLowerCase() === v.toLowerCase(); }))
+      return "That word is already in the list.";
+    return "";
+  }
+
+  function patternProblem(value) {
+    if (!value.trim()) return "Enter a regular expression.";
+    if (value.length > MAX_LENGTH) return "Longer than " + MAX_LENGTH + " characters.";
+    if (/[\r\n]/.test(value)) return "An expression stays on one line.";
+    if (entries.some(function (e) { return e.type === "regex" && e.value === value; }))
+      return "That expression is already in the list.";
+    return "";
+  }
+
+  // A regex is saved only after the server accepted it: a preview of a tiny text with
+  // just that pattern. Resolves to "" when fine, else the server's message.
+  function serverPatternProblem(pattern) {
+    var headers = entryHeaders({ patterns: [pattern] });
+    headers["Content-Type"] = "application/octet-stream";
+    headers["X-CSRFToken"] = csrf;
+    return fetch(previewUrl() + "?profile=default", { method: "POST", headers: headers, body: "x\n" })
+      .then(function (resp) {
+        if (resp.ok) return "";
+        return resp.json().then(function (j) { return j.error || String(resp.status); },
+                                function () { return String(resp.status); });
+      });
+  }
+
+  var ownSection = document.getElementById("redact-own");
+  var ownList = document.getElementById("redact-own-list");
+  var ownCount = document.getElementById("redact-own-count");
+  var ownForm = document.getElementById("redact-own-form");
+  var ownKind = document.getElementById("redact-own-kind");
+  var ownValue = document.getElementById("redact-own-value");
+  var ownError = document.getElementById("redact-own-error");
+  var ownAdd = document.getElementById("redact-own-add");
+
+  function renderEntries() {
+    if (!ownList) return;
+    ownList.textContent = "";
+    entries.forEach(function (entry, i) {
+      var li = document.createElement("li");
+      var label = document.createElement("label");
+      var box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = entry.enabled;
+      box.addEventListener("change", function () {
+        entry.enabled = box.checked;
+        saveEntries();
+        renderCount();
+      });
+      var kind = document.createElement("span");
+      kind.className = "redact-own-kind";
+      kind.textContent = entry.type === "regex" ? "Regex" : "Word";
+      var code = document.createElement("code");
+      code.textContent = entry.value;
+      label.appendChild(box);
+      label.appendChild(kind);
+      label.appendChild(code);
+      var del = document.createElement("button");
+      del.type = "button";
+      del.textContent = "Delete";
+      del.setAttribute("aria-label", "Delete " + entry.value);
+      del.addEventListener("click", function () {
+        entries.splice(i, 1);
+        saveEntries();
+        renderEntries();
+      });
+      li.appendChild(label);
+      li.appendChild(del);
+      ownList.appendChild(li);
+    });
+    renderCount();
+  }
+
+  function renderCount() {
+    if (!ownCount) return;
+    var on = entries.filter(function (e) { return e.enabled; }).length;
+    ownCount.textContent = entries.length ? "(" + on + " of " + entries.length + " on)" : "(none)";
+  }
+
+  // Not a <form>: it sits inside the page's own paste form, and forms do not nest.
+  // Enter in the field adds the entry instead of submitting that outer form.
+  function addEntry() {
+    ownError.textContent = "";
+    var isRegex = ownKind.value === "regex";
+    var value = isRegex ? ownValue.value : ownValue.value.trim();
+    var problem = isRegex ? patternProblem(value) : wordProblem(value);
+    if (problem) { ownError.textContent = problem; return; }
+    var add = function () {
+      entries.push({ type: isRegex ? "regex" : "word", value: value, enabled: true });
+      saveEntries();
+      renderEntries();
+      ownValue.value = "";
+      ownValue.focus();
+    };
+    if (!isRegex) { add(); return; }
+    ownAdd.disabled = true;
+    serverPatternProblem(value).then(function (msg) {
+      if (msg) ownError.textContent = "Not saved: " + msg;
+      else add();
+    }, function (err) {
+      ownError.textContent = "Not saved: could not check the expression (" + err + ")";
+    }).then(function () {
+      ownAdd.disabled = false;
+    });
+  }
+
+  if (ownForm) {
+    ownSection.hidden = false;
+    ownAdd.addEventListener("click", addEntry);
+    ownValue.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { e.preventDefault(); addEntry(); }
+    });
+    renderEntries();
+  }
+
+  // ---- shared request pieces --------------------------------------------------------
+
+  function previewUrl() { return document.getElementById("redact-paste").dataset.previewUrl; }
+
+  function showError(prefix, message) {
+    var li = document.createElement("li");
+    li.className = "redact-result redact-result-error";
+    var strong = document.createElement("strong");
+    strong.textContent = prefix;
+    li.appendChild(strong);
+    li.appendChild(document.createTextNode(" " + message));
+    results.insertBefore(li, results.firstChild);
+  }
+
+  // ---- upload (dropped files and pasted text) -----------------------------------------
+
+  function uploadOne(file, profile) {
+    var params = new URLSearchParams({
+      case: caseInput.value.trim(),
+      hosts: hostsInput.value.trim(),
+    });
+    if (profile && profile !== "auto") params.set("profile", profile);
+    var url = dropzone.dataset.uploadUrl + "?" + params.toString();
+    var headers = entryHeaders();
+    headers["Content-Type"] = "application/octet-stream";
+    headers["X-Filename"] = file.name;
+    headers["X-CSRFToken"] = csrf;
+    return fetch(url, { method: "POST", headers: headers, body: file })
+      .then(function (resp) {
+        return resp.text().then(function (html) {
+          if (!resp.ok) {
+            // A 400 carries {"error": ...} (a reserved case name, an archive, a bad
+            // own entry); shown as text, since it can echo what was typed into a field.
+            var message = String(resp.status);
+            try { message = JSON.parse(html).error || message; } catch (e) {}
+            showError("Failed (" + file.name + "):", message);
+            return;
+          }
+          results.insertAdjacentHTML("afterbegin", html);
+          // Adopt the case the SERVER resolved, so the rest of this batch lands in
+          // the same folder under the same salt. Without this each file would mint
+          // its own timestamp and a drop straddling a minute tick would split across
+          // two cases with two salts -- tokens that no longer correlate, which is
+          // the exact failure this whole feature exists to prevent. Reading it back
+          // from the response rather than computing it here also keeps the browser's
+          // clock and date out of it.
+          var first = results.firstElementChild;
+          if (first && first.dataset.case) caseInput.value = first.dataset.case;
+        });
+      })
+      .catch(function (err) {
+        showError("Failed (" + file.name + "):", String(err));
+      });
+  }
+
+  function handleFiles(files) {
+    // Sequential, not Array.forEach: the first response is what fixes the case name
+    // for every file after it. Firing them in parallel would race that.
+    Array.prototype.reduce.call(
+      files,
+      function (chain, file) {
+        return chain.then(function () { return uploadOne(file); });
+      },
+      Promise.resolve()
+    );
+  }
+
+  dropzone.addEventListener("dragover", function (e) {
+    e.preventDefault();
+    dropzone.classList.add("redact-dropzone-active");
+  });
+  dropzone.addEventListener("dragleave", function () {
+    dropzone.classList.remove("redact-dropzone-active");
+  });
+  dropzone.addEventListener("drop", function (e) {
+    e.preventDefault();
+    dropzone.classList.remove("redact-dropzone-active");
+    if (e.dataTransfer && e.dataTransfer.files) handleFiles(e.dataTransfer.files);
+  });
+  fileInput.addEventListener("change", function () {
+    handleFiles(fileInput.files);
+    fileInput.value = "";
+  });
+
+  // ---- paste: Redact & copy, Upload ---------------------------------------------------
+
+  var paste = document.getElementById("redact-paste");
+  if (!paste) return;
+  paste.hidden = false; // without JS the <noscript> paste form below is what shows
+
+  var pasteText = document.getElementById("redact-paste-text");
+  var pasteProfile = document.getElementById("redact-paste-profile");
+  var clipButton = document.getElementById("redact-paste-clip");
+  var clearButton = document.getElementById("redact-paste-clear");
+  var previewButton = document.getElementById("redact-preview-btn");
+  var uploadButton = document.getElementById("redact-upload-btn");
+  var out = document.getElementById("redact-preview-out");
+  var outStatus = document.getElementById("redact-preview-status");
+  var outWarning = document.getElementById("redact-preview-warning");
+  var outLeak = document.getElementById("redact-preview-leak");
+  var outText = document.getElementById("redact-preview-text");
+  var copyButton = document.getElementById("redact-copy-btn");
+
+  if (navigator.clipboard && navigator.clipboard.readText) {
+    clipButton.hidden = false;
+    clipButton.addEventListener("click", function () {
+      navigator.clipboard.readText().then(function (t) {
+        pasteText.value = t;
+      }, function () {
+        pasteText.focus(); // refused: the user pastes with the keyboard instead
+      });
+    });
+  }
+  clearButton.addEventListener("click", function () {
+    pasteText.value = "";
+    out.hidden = true;
+    outText.value = "";
+  });
+
+  function needText() {
+    if (pasteText.value.trim()) return true;
+    pasteText.focus();
+    return false;
+  }
+
+  function profileValue() { return pasteProfile.value; }
+
+  previewButton.addEventListener("click", function () {
+    if (!needText()) return;
+    var params = new URLSearchParams({
+      case: caseInput.value.trim(),
+      hosts: hostsInput.value.trim(),
+    });
+    if (profileValue() !== "auto") params.set("profile", profileValue());
+    var headers = entryHeaders();
+    headers["Content-Type"] = "application/octet-stream";
+    headers["X-CSRFToken"] = csrf;
+    previewButton.disabled = true;
+    fetch(previewUrl() + "?" + params.toString(), {
+      method: "POST", headers: headers, body: pasteText.value,
+    }).then(function (resp) {
+      return resp.json().then(function (data) { return { ok: resp.ok, status: resp.status, data: data }; },
+                              function () { return { ok: false, status: resp.status, data: {} }; });
+    }).then(function (r) {
+      showPreview(r);
+    }, function (err) {
+      showPreview({ ok: false, status: 0, data: { error: String(err) } });
+    }).then(function () {
+      previewButton.disabled = false;
+    });
+  });
+
+  function showPreview(r) {
+    out.hidden = false;
+    outWarning.textContent = "";
+    outLeak.textContent = "";
+    outLeak.className = "";
+    if (!r.ok) {
+      outStatus.textContent = "Failed: " + (r.data.error || r.status);
+      outText.value = "";
+      copyButton.disabled = true;
+      return;
+    }
+    var d = r.data;
+    var total = 0;
+    Object.keys(d.stats).forEach(function (k) { total += d.stats[k]; });
+    var status = total + " item" + (total === 1 ? "" : "s") + " redacted in " +
+      d.line_count + " line" + (d.line_count === 1 ? "" : "s");
+    if (d.stats.term) {
+      status += "; " + d.stats.term + " matched your own words or expressions";
+    }
+    outStatus.textContent = status + ". Nothing was saved.";
+    if (d.warning) outWarning.textContent = "Warning: " + d.warning;
+    var kinds = Object.keys(d.leak_hits || {});
+    if (kinds.length) {
+      outLeak.className = "redact-leak-warning";
+      outLeak.textContent = "Leak check found possible unredacted material: " +
+        kinds.map(function (k) { return k + ": " + d.leak_hits[k]; }).join(", ") +
+        ". Review the text before sharing it.";
+    } else {
+      outLeak.className = "redact-leak-ok";
+      outLeak.textContent = "Leak check: clean.";
+    }
+    outText.value = d.text;
+    copyButton.disabled = false;
+    copyButton.textContent = "Copy";
+  }
+
+  copyButton.addEventListener("click", function () {
+    var text = outText.value;
+    var done = function () { copyButton.textContent = "Copied"; };
+    var fallback = function () {
+      outText.focus();
+      outText.select();
+      try { if (document.execCommand("copy")) done(); } catch (e) { /* select-and-copy by hand */ }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+  });
+
+  uploadButton.addEventListener("click", function () {
+    if (!needText()) return;
+    var file = new File([pasteText.value], "pasted.log", { type: "text/plain" });
+    uploadButton.disabled = true;
+    uploadOne(file, profileValue()).then(function () { uploadButton.disabled = false; });
+  });
+})();

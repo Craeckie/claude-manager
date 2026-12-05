@@ -437,6 +437,7 @@ def preview(request):
 
     `?case=` borrows that case's salt and names (read-only: no case folder is
     created, and the names box is not merged), so placeholders match its logs.
+    `?hosts=` (newline list, as for upload) adds names for this run only.
     Without it a fixed state key `_preview` supplies a persistent salt.
     `?profile=` as for upload. Same size cap and archive refusal as upload.
     `X-Redact-Terms` / `X-Redact-Patterns` as for upload; a bad regex is a 400."""
@@ -454,7 +455,11 @@ def preview(request):
         profile = request.GET.get("profile", "auto") or "auto"
         if (error := _profile_error(profile)):
             return JsonResponse(error, status=400)
+        # The case's stored names plus this request's `?hosts=`, for this run only:
+        # nothing is merged into the case, so the page's names box applies to a
+        # preview without a throwaway "Redact & copy" growing a case's names.
         hosts = state.load_hosts(state_key)
+        hosts += [h for h in _parse_hosts(request.GET.get("hosts", "")) if h not in hosts]
         salt = state.load_or_create_salt(state_key)
     except paths.ReservedCaseName as exc:
         return JsonResponse({"error": str(exc)}, status=400)
