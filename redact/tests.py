@@ -1452,6 +1452,13 @@ SECRET_SAMPLES = [
     ("bearer_json", '{"headers": {"Authorization": "Bearer abcd1234efgh"}}', "abcd1234efgh"),
     ("password", "db: connecting with password=hunter2hunter2 user=app", "hunter2hunter2"),
     ("password_env", "PASSWORD: s3cr3t-value", "s3cr3t-value"),
+    # A credential key with a prefix: no word boundary before "secret"/"password".
+    ("prefixed_yaml", "registration_shared_secret: Xq9vB2mLp4Rt", "Xq9vB2mLp4Rt"),
+    ("prefixed_env", "OIDC_CLIENT_SECRET=Kd8sP1wQz7Nm", "Kd8sP1wQz7Nm"),
+    ("prefixed_key", "app: session_secret_key = 'Hn3jT6yUe0Wc'", "Hn3jT6yUe0Wc"),
+    ("prefixed_password", "SMTP_PASSWORD=Fv5gR8tYb2Lk", "Fv5gR8tYb2Lk"),
+    # A YAML line echoed inside a JSON string, as an Ansible debug task prints it.
+    ("prefixed_json_escaped", '        "webhook_shared_secret: \\"Zp4xC7vBn1Qa\\"",', "Zp4xC7vBn1Qa"),
 ]
 SECRET_LINES = {kind: line for kind, line, _ in SECRET_SAMPLES}
 
@@ -1488,7 +1495,7 @@ class CredentialTests(_ScrubMixin, TestCase):
         self.assertIn("user=app", out)
 
     def test_flags_and_masks_are_not_passwords(self):
-        line = "config: secret: false, password=(hidden), pwd=****"
+        line = "config: secret: false, password=(hidden), pwd=****, db_password: null"
         self.assertEqual(self._scrub([line]), line + "\n")
         self.assertEqual(sum(leak_check(line).values()), 0)
 

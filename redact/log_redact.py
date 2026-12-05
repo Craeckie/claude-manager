@@ -123,7 +123,9 @@ RULES: list[tuple[str, str]] = [
                    r"(?:basic|bearer|token|digest|negotiate)\s+)(?P<ahval>[A-Za-z0-9._~+/=-]{4,})"),
     # key=value / key: value credentials in config dumps, env listings and
     # query strings. A bare "token" is left out: Zulip's push rules own it.
-    ("password", r"(?i)\b(?P<pwkeep>(?:password|passwd|pwd|secret|auth_token|refresh_token"
+    # The key may carry a prefix (registration_shared_secret, SMTP_PASSWORD):
+    # no \b there, since "_" is a word character.
+    ("password", r"(?i)(?<![A-Za-z0-9])(?P<pwkeep>(?:password|passwd|pwd|secret|auth_token|refresh_token"
                  r"|private_token|secret_key|access_key)\\?[\"']?\s*[=:]\s*\\?[\"']?)"
                  r"(?P<pwval>[^\s\"'\\&,;\[\]{}()<>]{4,})"),
 
