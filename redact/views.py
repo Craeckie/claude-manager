@@ -542,3 +542,78 @@ def paste(request):
         return page(case_name, status=status, error=result.get("error"))
 
     return page(case_name, result=result)
+
+
+# ---- synced own words (idea 789) ------------------------------------------------------
+
+
+def _entries_error(message, status):
+    return JsonResponse({"error": message}, status=status)
+
+
+def _etag_matches(header, etag):
+    # A compressing proxy may hand the client a weak W/"…" tag; the hash is what counts.
+    bare = etag.strip('"')
+    return any(t.strip().removeprefix("W/").strip('"') == bare for t in header.split(","))
+
+
+def entries_view(request):
+    """GET/PUT/DELETE /redact/entries/: the encrypted envelope of the user's own words.
+
+    The body is ciphertext the server cannot read (see redact/entries.py). It is never
+    logged or echoed; errors name only what is wrong with its shape."""
+    from . import entries
+
+    if request.method not in ("GET", "HEAD", "PUT", "DELETE"):
+        resp = _entries_error("method not allowed", 405)
+        resp["Allow"] = "GET, HEAD, PUT, DELETE"
+        return resp
+    try:
+        entries.state_root()
+    except paths.NotConfigured as exc:
+        return _entries_error(str(exc), 409)
+
+    if request.method in ("GET", "HEAD"):
+        data = entries.load()
+        if data is None:
+            return _entries_error("no synced entries stored", 404)
+        resp = HttpResponse(data, content_type="application/json")
+        resp["ETag"] = entries.etag_of(data)
+        resp["Cache-Control"] = "no-store"
+        return resp
+
+    if_match = request.headers.get("If-Match", "").strip()
+    if_none_match = request.headers.get("If-None-Match", "").strip()
+
+    if request.method == "PUT":
+        length = request.headers.get("Content-Length", "")
+        if length.isdigit() and int(length) > entries.MAX_BYTES:
+            return _entries_error(f"envelope larger than {entries.MAX_BYTES // 1024} KB", 413)
+        body = request.read(entries.MAX_BYTES + 1)
+        try:
+            body = entries.validate(body)
+        except entries.EnvelopeError as exc:
+            status = 413 if len(body) > entries.MAX_BYTES else 400
+            return _entries_error(str(exc), status)
+        if not if_match and if_none_match != "*":
+            return _entries_error("a write needs If-Match: <etag> or If-None-Match: *", 428)
+
+    elif not if_match:  # DELETE
+        return _entries_error("a reset needs If-Match: <etag>", 428)
+
+    with entries.locked():
+        current = entries.load()
+        current_tag = entries.etag_of(current) if current is not None else None
+        if if_match:
+            if current is None or not (if_match == "*" or _etag_matches(if_match, current_tag)):
+                return _entries_error("changed on another device", 412)
+        elif current is not None:  # If-None-Match: * on an existing copy
+            return _entries_error("synced entries already exist", 412)
+
+        if request.method == "DELETE":
+            entries.delete()
+            return HttpResponse(status=204)
+        entries.store(body)
+    resp = JsonResponse({"etag": entries.etag_of(body)}, status=201 if current is None else 200)
+    resp["ETag"] = entries.etag_of(body)
+    return resp

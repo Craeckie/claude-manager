@@ -1,0 +1,29 @@
+{
+  "passphrase": "correct horse battery staple",
+  "entries": [
+    {
+      "type": "word",
+      "value": "MusicBox",
+      "enabled": true
+    },
+    {
+      "type": "regex",
+      "value": "desk\\d+",
+      "enabled": false
+    },
+    {
+      "type": "word",
+      "value": "Zoë Example",
+      "enabled": true
+    }
+  ],
+  "key_hex": "4407347bb45524410ce88e6341e570a1a4153583731c75817cd440c6820a6c17",
+  "envelope": {
+    "v": 1,
+    "kdf": "pbkdf2-sha256",
+    "iter": 600000,
+    "salt": "Vbu0GSIdhPdcSViuzTD0jQ==",
+    "iv": "10MoXOKs/usoZBQ8",
+    "ct": "1Pd3v8Osw1WtSbJf4YE5DYEvwrolgTMyMmQrxRzrgOrwWUpxKy6vd21OKEdbpCXWpviTtUS+vFNGDLDS4NrqcffIzwNto5xcpV810EhDKQAX7m83TwIPoZ7rJZZuultpQdXq/hHx5CQkq60TD+p7ByFTnaqjlCLKve0qGynsNLFEmRSejZhyP/CSXRPZdRJ4aBy8ZZnvMEPgjfO4KFRmASXYci6KJ2rW1uUNhNXylvr80Lw9rlyvqB7mSe3Gkl4="
+  }
+}

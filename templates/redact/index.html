@@ -135,8 +135,9 @@
   <details class="redact-own" id="redact-own" hidden>
     <summary>Own words and expressions <span class="redact-optional" id="redact-own-count"></span></summary>
     <p class="redact-hint">Words and regular expressions of your own become
-       <code>[TERM-xxxxxx]</code> in every redaction below. They stay in this browser only
-       and are sent with each request, never stored on the server. Tick to switch one on or off.</p>
+       <code>[TERM-xxxxxx]</code> in every redaction below. They are kept in this browser and
+       sent with each request; with sync set up, the server also keeps a copy encrypted with
+       your passphrase, which it cannot read. Tick to switch one on or off.</p>
     <ul class="redact-own-list" id="redact-own-list"></ul>
     <div class="redact-own-form" id="redact-own-form">
       <select id="redact-own-kind" aria-label="Kind">
@@ -148,6 +149,40 @@
       <button type="button" id="redact-own-add">Add</button>
     </div>
     <p class="redact-warning" id="redact-own-error" role="alert"></p>
+    {% comment %}
+      Sync (static/js/redact-sync.js, idea 789): the list encrypted with a passphrase-derived
+      key; the server stores only ciphertext. Shown by the script.
+    {% endcomment %}
+    <div class="redact-sync" id="redact-sync" hidden
+         data-url="{% url 'redact:entries' %}" data-csrf="{{ csrf_token }}">
+      <p><strong>Sync</strong> <span id="redact-sync-status" aria-live="polite"></span></p>
+      <div class="redact-actions">
+        <button type="button" id="redact-sync-setup" hidden>Set up sync</button>
+        <button type="button" id="redact-sync-unlock" hidden>Enter passphrase</button>
+        <button type="button" id="redact-sync-change" hidden>Change passphrase</button>
+        <button type="button" id="redact-sync-forget" hidden>Forget on this device</button>
+        <button type="button" id="redact-sync-reset" hidden>Reset server copy</button>
+      </div>
+      <div class="redact-sync-passbox" id="redact-sync-passbox" hidden>
+        <input type="password" id="redact-sync-pass" aria-label="Passphrase" autocomplete="off"
+               placeholder="passphrase">
+        <span id="redact-sync-pass2-row">
+          <input type="password" id="redact-sync-pass2" aria-label="Repeat passphrase" autocomplete="off"
+                 placeholder="repeat it (at least 12 characters)">
+        </span>
+        <button type="button" id="redact-sync-go">OK</button>
+        <button type="button" id="redact-sync-cancel">Cancel</button>
+      </div>
+      <div class="redact-sync-diff" id="redact-sync-diff" hidden>
+        <p>These entries of this browser are not in the synced list. <strong>Replace</strong> drops
+           them here; copy any you want to keep and add them again afterwards.</p>
+        <textarea id="redact-sync-diff-text" readonly spellcheck="false"
+                  aria-label="Entries only in this browser"></textarea>
+        <p><button type="button" id="redact-sync-replace">Replace</button>
+           <button type="button" id="redact-sync-diff-cancel">Cancel</button></p>
+      </div>
+      <p class="redact-sync-msg" id="redact-sync-msg" role="status"></p>
+    </div>
   </details>
 
   <noscript>
@@ -170,6 +205,7 @@
 </ul>
 
 <script src="{% static 'js/redact.js' %}"></script>
+<script src="{% static 'js/redact-sync.js' %}"></script>
 
 {% endif %}
 {% endblock %}

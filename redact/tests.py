@@ -2648,3 +2648,152 @@ class CustomTermsViewTests(TestCase):
         )
         self.assertEqual(resp.status_code, 200)
         self.assertNotIn(TERM, self._everything_on_disk())
+
+
+class SyncedEntriesTests(TestCase):
+    """GET/PUT/DELETE /redact/entries/ (idea 789): one encrypted envelope, ETag-guarded."""
+
+    VECTOR = Path(__file__).parent / "testdata" / "sync-vector.json"
+
+    def setUp(self):
+        self.log_root = _mk_tmp("logs")
+        self.state_root = _mk_tmp("state")
+        self.addCleanup(shutil.rmtree, self.log_root, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, self.state_root, ignore_errors=True)
+        override = override_settings(
+            LOG_ANALYSIS_ROOT=self.log_root, REDACT_STATE_DIR=self.state_root
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        self.client = Client()
+
+    def _envelope(self, **change):
+        env = json.loads(self.VECTOR.read_text())["envelope"]
+        env.update(change)
+        return env
+
+    def _put(self, env, **headers):
+        body = env if isinstance(env, bytes) else json.dumps(env).encode()
+        return self.client.put("/redact/entries/", data=body,
+                               content_type="application/json", headers=headers)
+
+    def _create(self, env=None):
+        resp = self._put(env or self._envelope(), **{"If-None-Match": "*"})
+        self.assertEqual(resp.status_code, 201)
+        return resp["ETag"]
+
+    def test_nothing_stored_is_a_404(self):
+        self.assertEqual(self.client.get("/redact/entries/").status_code, 404)
+
+    def test_round_trip_keeps_the_bytes_and_the_etag(self):
+        body = json.dumps(self._envelope()).encode()
+        resp = self._put(body, **{"If-None-Match": "*"})
+        etag = resp["ETag"]
+        got = self.client.get("/redact/entries/")
+        self.assertEqual(got.status_code, 200)
+        self.assertEqual(got.content, body)
+        self.assertEqual(got["ETag"], etag)
+        self.assertEqual(got["Cache-Control"], "no-store")
+
+    def test_update_needs_the_current_etag(self):
+        etag = self._create()
+        new = self._envelope(iv=base64.b64encode(b"\x01" * 12).decode())
+        resp = self._put(new, **{"If-Match": etag})
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotEqual(resp["ETag"], etag)
+        # The other device still holds the old tag: refused, the stored copy is unchanged.
+        stale = self._put(self._envelope(), **{"If-Match": etag})
+        self.assertEqual(stale.status_code, 412)
+        self.assertEqual(self.client.get("/redact/entries/").json()["iv"], new["iv"])
+
+    def test_a_weak_etag_from_a_proxy_still_matches(self):
+        etag = self._create()
+        resp = self._put(self._envelope(), **{"If-Match": "W/" + etag})
+        self.assertEqual(resp.status_code, 200)
+
+    def test_a_second_create_is_refused(self):
+        self._create()
+        resp = self._put(self._envelope(), **{"If-None-Match": "*"})
+        self.assertEqual(resp.status_code, 412)
+
+    def test_a_write_without_a_precondition_is_refused(self):
+        self.assertEqual(self._put(self._envelope()).status_code, 428)
+        self.assertEqual(self.client.get("/redact/entries/").status_code, 404)
+
+    def test_if_match_on_nothing_stored_is_a_412(self):
+        resp = self._put(self._envelope(), **{"If-Match": '"abc"'})
+        self.assertEqual(resp.status_code, 412)
+
+    def test_reset_deletes_with_the_current_etag_only(self):
+        etag = self._create()
+        self.assertEqual(self.client.delete("/redact/entries/").status_code, 428)
+        self.assertEqual(
+            self.client.delete("/redact/entries/", headers={"If-Match": '"stale"'}).status_code, 412)
+        self.assertEqual(
+            self.client.delete("/redact/entries/", headers={"If-Match": etag}).status_code, 204)
+        self.assertEqual(self.client.get("/redact/entries/").status_code, 404)
+
+    def test_size_cap(self):
+        big = self._envelope(ct=base64.b64encode(os.urandom(400 * 1024)).decode())
+        resp = self._put(big, **{"If-None-Match": "*"})
+        self.assertEqual(resp.status_code, 413)
+        self.assertEqual(self.client.get("/redact/entries/").status_code, 404)
+
+    def test_malformed_envelopes_are_400_and_never_echoed(self):
+        secret = "MusicBox-secret-word"
+        bad = [
+            b"not json " + secret.encode(),
+            json.dumps([secret]).encode(),
+            json.dumps({**self._envelope(), "entries": [secret]}).encode(),
+            json.dumps(self._envelope(v=2)).encode(),
+            json.dumps(self._envelope(kdf="argon2id")).encode(),
+            json.dumps(self._envelope(iter=1000)).encode(),
+            json.dumps(self._envelope(iter=True)).encode(),
+            json.dumps(self._envelope(salt="AAAA")).encode(),
+            json.dumps(self._envelope(iv=secret)).encode(),
+            json.dumps(self._envelope(ct="")).encode(),
+        ]
+        for body in bad:
+            with self.subTest(body=body[:40]):
+                resp = self._put(body, **{"If-None-Match": "*"})
+                self.assertEqual(resp.status_code, 400)
+                self.assertNotIn(secret, resp.content.decode())
+        self.assertEqual(self.client.get("/redact/entries/").status_code, 404)
+
+    def test_the_file_lands_only_in_the_state_dir(self):
+        self._create()
+        self.assertTrue((Path(self.state_root) / "_entries.json").is_file())
+        self.assertEqual(list(Path(self.log_root).rglob("*")), [])
+        self.assertEqual(
+            sorted(p.name for p in Path(self.state_root).iterdir() if not p.name.startswith(".")),
+            ["_entries.json"])
+        self.assertFalse(paths.is_valid_case_name("_entries.json"))
+
+    def test_csrf_is_enforced_on_writes(self):
+        strict = Client(enforce_csrf_checks=True)
+        resp = strict.put("/redact/entries/", data=json.dumps(self._envelope()),
+                          content_type="application/json", headers={"If-None-Match": "*"})
+        self.assertEqual(resp.status_code, 403)
+
+    def test_post_is_not_allowed(self):
+        self.assertEqual(self.client.post("/redact/entries/").status_code, 405)
+
+    def test_vector_key_matches_pbkdf2(self):
+        """The interop vector's key is plain PBKDF2-HMAC-SHA256 (what Python and the app derive)."""
+        import hashlib
+
+        v = json.loads(self.VECTOR.read_text())
+        env = v["envelope"]
+        key = hashlib.pbkdf2_hmac("sha256", v["passphrase"].encode(), base64.b64decode(env["salt"]),
+                                  env["iter"], 32)
+        self.assertEqual(key.hex(), v["key_hex"])
+        self.assertEqual(env["iter"], 600_000)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_vector_against_the_browser_code(self):
+        """static/js/redact-sync.js derives, decrypts and re-encrypts the vector exactly."""
+        import subprocess
+
+        script = Path(__file__).parent / "testdata" / "sync_vector_check.cjs"
+        run = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)

@@ -2,9 +2,11 @@
 //
 // Nothing here ever sees a stored copy of the text: the pasted text goes to the server as a
 // raw body (preview or upload), exactly like a dropped file. The user's own words and
-// regexes live in this browser's localStorage only and travel as the X-Redact-Terms /
+// regexes live in this browser's localStorage and travel as the X-Redact-Terms /
 // X-Redact-Patterns headers of each request (base64 of a UTF-8 JSON list), like the
-// log-uploader app. The server never stores or logs them.
+// log-uploader app. The server never stores or logs them in plain text; with sync set up
+// (static/js/redact-sync.js, idea 789) it keeps an encrypted copy, localStorage is the
+// cache, and every change goes through window.RedactOwn.sync.write first.
 (function () {
   "use strict";
 
@@ -24,16 +26,19 @@
 
   var entries = loadEntries();
 
+  function normalize(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(function (e) {
+      return e && (e.type === "word" || e.type === "regex") &&
+        typeof e.value === "string" && e.value.trim() !== "";
+    }).map(function (e) {
+      return { type: e.type, value: e.value, enabled: e.enabled !== false };
+    });
+  }
+
   function loadEntries() {
     try {
-      var raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
-      if (!Array.isArray(raw)) return [];
-      return raw.filter(function (e) {
-        return e && (e.type === "word" || e.type === "regex") &&
-          typeof e.value === "string" && e.value.trim() !== "";
-      }).map(function (e) {
-        return { type: e.type, value: e.value, enabled: e.enabled !== false };
-      });
+      return normalize(JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"));
     } catch (e) {
       return []; // damaged storage gives an empty list, not a broken page
     }
@@ -42,6 +47,26 @@
   function saveEntries() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); } catch (e) { /* private mode */ }
   }
+
+  // Every add, toggle and delete: applied to a copy, sent to the synced copy first when
+  // sync is unlocked (the server replaces its list whole), and kept only if that worked.
+  function change(mutate) {
+    var next = entries.map(function (e) { return { type: e.type, value: e.value, enabled: e.enabled }; });
+    mutate(next);
+    var sync = window.RedactOwn.sync;
+    var ok = sync && sync.active() ? sync.write(next) : Promise.resolve(true);
+    return ok.then(function (done) {
+      if (done) { entries = next; saveEntries(); }
+      renderEntries();
+      return done;
+    });
+  }
+
+  window.RedactOwn = {
+    get: function () { return entries.slice(); },
+    replace: function (list) { entries = normalize(list); saveEntries(); renderEntries(); },
+    sync: null,
+  };
 
   function b64Json(list) {
     var bytes = new TextEncoder().encode(JSON.stringify(list));
@@ -119,9 +144,9 @@
       box.type = "checkbox";
       box.checked = entry.enabled;
       box.addEventListener("change", function () {
-        entry.enabled = box.checked;
-        saveEntries();
-        renderCount();
+        var on = box.checked;
+        box.disabled = true;
+        change(function (list) { list[i].enabled = on; });
       });
       var kind = document.createElement("span");
       kind.className = "redact-own-kind";
@@ -136,9 +161,8 @@
       del.textContent = "Delete";
       del.setAttribute("aria-label", "Delete " + entry.value);
       del.addEventListener("click", function () {
-        entries.splice(i, 1);
-        saveEntries();
-        renderEntries();
+        del.disabled = true;
+        change(function (list) { list.splice(i, 1); });
       });
       li.appendChild(label);
       li.appendChild(del);
@@ -162,17 +186,19 @@
     var problem = isRegex ? patternProblem(value) : wordProblem(value);
     if (problem) { ownError.textContent = problem; return; }
     var add = function () {
-      entries.push({ type: isRegex ? "regex" : "word", value: value, enabled: true });
-      saveEntries();
-      renderEntries();
-      ownValue.value = "";
-      ownValue.focus();
+      return change(function (list) {
+        list.push({ type: isRegex ? "regex" : "word", value: value, enabled: true });
+      }).then(function (done) {
+        if (!done) return;
+        ownValue.value = "";
+        ownValue.focus();
+      });
     };
-    if (!isRegex) { add(); return; }
     ownAdd.disabled = true;
-    serverPatternProblem(value).then(function (msg) {
+    var checked = isRegex ? serverPatternProblem(value) : Promise.resolve("");
+    checked.then(function (msg) {
       if (msg) ownError.textContent = "Not saved: " + msg;
-      else add();
+      else return add();
     }, function (err) {
       ownError.textContent = "Not saved: could not check the expression (" + err + ")";
     }).then(function () {

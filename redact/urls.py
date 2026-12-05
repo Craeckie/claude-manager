@@ -9,4 +9,5 @@ urlpatterns = [
     path("upload/", views.upload, name="upload"),
     path("preview/", views.preview, name="preview"),
     path("paste/", views.paste, name="paste"),
+    path("entries/", views.entries_view, name="entries"),
 ]
