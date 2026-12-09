@@ -27,7 +27,8 @@ use (100.64.0.0/10, fd7a:115c:a1e0::/48), `*.ts.net` names and device names.
 Pass --redact-private/--redact-tailscale-ips/--redact-tailnet/--redact-names
 to scrub those too. A server's own hostnames are in no rule: pass them with
 --hosts, and any other word of your own (a name, a street, a codename) with
---terms-file (one whole word or phrase per line, any case) or --patterns-file
+--terms-file (one whole word or phrase per line, any case; suffixes,
+umlaut spellings, joined phrases and URL/JSON/HTML encodings match too) or --patterns-file
 (one regular expression per line); both become [TERM-...] and win over the rules.
 
 JSON-lines exports are decoded, scrubbed value by value and re-encoded, so
@@ -50,6 +51,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import html
 import ipaddress
 import json
 import os
@@ -58,7 +60,7 @@ import sys
 from collections import Counter
 from hashlib import blake2b
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 # --------------------------------------------------------------------------
 # Values that carry no information about the operator and stay readable.
@@ -408,9 +410,9 @@ JSON_NAME_FIELDS = (
 MAX_CUSTOM_ENTRIES = 500
 MAX_CUSTOM_LENGTH = 1024
 
-# A term made only of these characters can open an address; see _custom_source.
-_LOCAL_CHARS = re.compile(r"[A-Za-z0-9._%+-]+")
-_EMAIL_TAIL = r"[A-Za-z0-9._%+-]*(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+# An address that starts where a term could match; see _Terms.source. The local
+# part is capped (RFC 5321: 64) so the lookahead stays cheap at every word start.
+_EMAIL_FROM_START = r"[A-Za-z0-9._%+-]{1,64}(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 # A built-in placeholder; a custom entry is never matched inside one.
 PLACEHOLDER_SPLIT = re.compile(r"\[[A-Z0-9]+-[0-9a-f]+\]")
 _LEADING_FLAGS = re.compile(r"^\(\?([aiLmsux]+)\)")
@@ -480,46 +482,171 @@ def _check_term(index: int, term) -> str:
     return term
 
 
-def _custom_source(terms: list[str], patterns: list[str]) -> str:
-    """The regex source of the `term` alternative: every term as a
-    case-insensitive literal with word boundaries (longest first), then each
-    pattern. Raises CustomEntryError."""
+# --- Own words and their variants (idea 822) ---------------------------------------
+#
+# A word entry matches more than its exact text: a suffix of letters (4+ character
+# entries), the spellings a/ae/ä, o/oe/ö, u/ue/ü and ss/ß, the parts of a phrase
+# joined by a separator or by nothing (two parts also as "Last, First"), and the
+# URL, JSON and HTML encodings of non-ASCII letters. `_Terms` builds the regex for
+# that and maps a match back to its entry, so every variant gets one placeholder.
+# Compile and leak check share it, so they cannot drift apart.
+
+# One spelling class per umlaut: the ASCII fallbacks, the letter, and its URL-encoded
+# (%C3%A4), JSON (\u00e4) and HTML (&auml;, &#228;, &#xe4;) forms in both cases.
+_A = r"(?:a[e]?|ä|%C3%[8A]4|\\u00[ec]4|&auml;|&#(?:228|196);|&#x[ec]4;)"
+_O = r"(?:o[e]?|ö|%C3%[9B]6|\\u00[fd]6|&ouml;|&#(?:246|214);|&#x[fd]6;)"
+_U = r"(?:u[e]?|ü|%C3%[9B]C|\\u00[fd]c|&uuml;|&#(?:252|220);|&#x[fd]c;)"
+_SZ = r"(?:ss|ß|%C3%9F|\\u00df|&szlig;|&#223;|&#xdf;)"
+_SPELLING = {"a": _A, "ä": _A, "ae": _A, "o": _O, "ö": _O, "oe": _O,
+             "u": _U, "ü": _U, "ue": _U, "ß": _SZ, "ss": _SZ}
+# Between the parts of a phrase: one to three separators, or none.
+_PART_SEP = r"(?:[ ._+-]{1,3}|%20)?"
+# "Last, First" and "Last First", also URL-encoded.
+_REVERSED_SEP = r"(?:(?:,|%2C)(?:[ +]|%20)?|[ +]|%20)"
+# A term starts at a word start, or right after a %XX escape (`q=hello%20Mueller`).
+_TERM_START = r"(?:(?<!\w)|(?<=%[0-9a-f]{2}))"
+_SUFFIX_MIN_LENGTH = 4
+_LETTERS = re.compile(r"[^\W\d_]+")
+_SEPARATORS = re.compile(r"[\s._+,-]+")
+_UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _char_source(ch: str) -> str:
+    """One literal character; a non-ASCII one also as its URL, JSON and HTML encodings."""
+    if ch.isascii():
+        return re.escape(ch)
+    forms = {re.escape(ch)}
+    for c in {ch, ch.upper(), ch.lower()}:
+        forms.add("".join(f"%{b:02X}" for b in c.encode("utf-8")))
+        forms.add(f"&#{ord(c)};")
+        forms.add(f"&#x{ord(c):x};")
+        if ord(c) < 0x10000:
+            forms.add(re.escape(f"\\u{ord(c):04x}"))
+    return "(?:" + "|".join(sorted(forms)) + ")"
+
+
+def _word_source(word: str) -> str:
+    """The regex for one lower-cased word with every spelling variant."""
+    out = []
+    i = 0
+    while i < len(word):
+        for size in (2, 1):
+            piece = word[i:i + size]
+            if piece in _SPELLING:
+                out.append(_SPELLING[piece])
+                i += size
+                break
+        else:
+            out.append(_char_source(word[i]))
+            i += 1
+    return "".join(out)
+
+
+def _first_chars(word: str) -> set[str]:
+    """Every character a variant of the lower-cased word can start with."""
+    first = word[0]
+    if word[:2] in _SPELLING:
+        first = word[:2]
+    if first in _SPELLING:
+        other = {"a": "ä", "o": "ö", "u": "ü", "s": "ß", "ä": "a", "ö": "o", "ü": "u", "ß": "s"}
+        return {first[0], other[first[0]], "%", "&", "\\"}
+    if first.isascii():
+        return {first}
+    return {first, first.upper(), "%", "&", "\\"}
+
+
+def _term_key(text: str) -> str:
+    """What every variant of a word has in common: decoded (%XX, \\uXXXX, HTML
+    entities), lower case, umlauts and ae/oe/ue folded, ß as ss, separators gone."""
+    text = html.unescape(_UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), unquote(text)))
+    text = text.casefold()
+    for umlaut, plain in (("ä", "a"), ("ö", "o"), ("ü", "u")):
+        text = text.replace(umlaut, plain)
+    text = text.replace("ae", "a").replace("oe", "o").replace("ue", "u")
+    return _SEPARATORS.sub("", text)
+
+
+class _Terms:
+    """The user's words (checked, stripped, one per lower-cased text) as one regex
+    of variants, and the way back from a matched text to its entry."""
+
+    def __init__(self, entries: list[str]) -> None:
+        self._alts: list[str] = []
+        starts: set[str] = set()
+        # key of a variant -> (the entry lower-cased, whether a suffix may follow)
+        self._keys: dict[str, tuple[str, bool]] = {}
+        for entry in sorted(entries, key=lambda t: (-len(t), t.lower())):
+            canonical = entry.lower()
+            parts = canonical.split()
+            words = [_word_source(p) for p in parts]
+            starts |= _first_chars(parts[0]) | _first_chars(parts[-1])
+            forward = (_PART_SEP.join(words), len(parts[-1]) >= _SUFFIX_MIN_LENGTH)
+            forms = [(forward, _term_key(canonical))]
+            if len(parts) == 2:
+                reverse = (_REVERSED_SEP.join(reversed(words)), len(parts[0]) >= _SUFFIX_MIN_LENGTH)
+                forms.append((reverse, _term_key(parts[1] + parts[0])))
+            alts = []
+            for (body, suffixable), key in forms:
+                alts.append(body + (r"[^\W\d_]*" if suffixable else "") + r"(?!\w)")
+                if key and (key not in self._keys or canonical < self._keys[key][0]):
+                    self._keys[key] = (canonical, suffixable)
+            self._alts.append("(?:" + "|".join(alts) + ")")
+        self._lengths = sorted({len(k) for k in self._keys}, reverse=True)
+        # A cheap test before the long alternation, which is tried at every word start.
+        self._start = "[" + "".join(re.escape(c) for c in sorted(starts)) + "]"
+
+    def source(self, email_guard: bool) -> str:
+        """The case-insensitive alternation, longest entry first. With `email_guard`
+        a variant steps aside where an address starts, or `alice@example.com` would
+        become `[TERM-…]@example.com`: the email rule then tokenises the whole address."""
+        guard = f"(?!{_EMAIL_FROM_START})" if email_guard else ""
+        return f"(?i:{_TERM_START}(?={self._start}){guard}(?:{'|'.join(self._alts)}))"
+
+    def entry(self, matched: str) -> str | None:
+        """The entry (lower-cased) a matched text is a variant of, or None."""
+        key = _term_key(matched)
+        for length in self._lengths:
+            if length > len(key):
+                continue
+            hit = self._keys.get(key[:length])
+            if hit and (length == len(key) or (hit[1] and _LETTERS.fullmatch(key, length))):
+                return hit[0]
+        return None
+
+
+def _clean_terms(terms: list[str] | None) -> list[str]:
+    """Each term checked and stripped, one per lower-cased text."""
     clean: list[str] = []
     seen: set[str] = set()
-    for i, raw in enumerate(terms):
+    for i, raw in enumerate(terms or []):
         t = _check_term(i, raw)
         if t.lower() not in seen:
             seen.add(t.lower())
             clean.append(t)
+    return clean
+
+
+def _custom_source(terms: list[str], patterns: list[str]) -> tuple[str, _Terms | None]:
+    """The regex source of the `term` alternative (every word with its variants,
+    longest first, then each pattern) and the words' `_Terms`. Raises CustomEntryError."""
+    clean = _clean_terms(terms)
     wrapped = [_check_pattern(i, p) for i, p in enumerate(patterns)]
     if len(clean) + len(wrapped) > MAX_CUSTOM_ENTRIES:
         raise CustomEntryError("term", None, f"more than {MAX_CUSTOM_ENTRIES} entries")
-
-    # A term that is itself a valid start of an email address ("alice") must not
-    # win a tie against the email rule at the address's first character: it
-    # would leave "@example.com" readable. Followed by an address tail it steps
-    # aside, so the whole address becomes one placeholder instead.
-    def literal(t: str) -> str:
-        guard = f"(?!{_EMAIL_TAIL})" if _LOCAL_CHARS.fullmatch(t) else ""
-        return re.escape(t) + "(?!\\w)" + guard
-
-    alts = []
-    if clean:
-        alts.append("(?i:(?<!\\w)(?:" + "|".join(
-            literal(t) for t in sorted(clean, key=len, reverse=True)) + "))")
+    words = _Terms(clean) if clean else None
+    alts = [words.source(email_guard=True)] if words else []
     alts.extend(wrapped)
-    return "(?:" + "|".join(alts) + ")"
+    return "(?:" + "|".join(alts) + ")", words
 
 
 def compile_custom(terms: list[str] | None, patterns: list[str] | None) -> list[re.Pattern[str]]:
     """The user's entries as compiled matchers, for the leak check: one for the
-    terms together, one per pattern. A term only counts as a leak at word
-    boundaries, exactly where the redactor would have replaced it."""
+    terms together, one per pattern. A term counts as a leak wherever the redactor
+    would have replaced it, variants included."""
     matchers: list[re.Pattern[str]] = []
-    terms = [_check_term(i, t) for i, t in enumerate(terms or [])]
-    if terms:
-        alts = "|".join(re.escape(t) for t in sorted(set(terms), key=len, reverse=True))
-        matchers.append(re.compile(f"(?i:(?<!\\w)(?:{alts})(?!\\w))"))
+    clean = _clean_terms(terms)
+    if clean:
+        matchers.append(re.compile(_Terms(clean).source(email_guard=False)))
     for i, p in enumerate(patterns or []):
         matchers.append(re.compile(_check_pattern(i, p)))
     return matchers
@@ -548,7 +675,8 @@ class Redactor:
             raise ValueError(f"unknown profile {profile!r}")
         # The user's own words and regexes (idea 670), one `term` alternative that
         # goes before every other rule. Raises CustomEntryError (a ValueError).
-        custom = _custom_source(terms or [], patterns or []) if (terms or patterns) else None
+        custom, self._terms = _custom_source(terms or [], patterns or []) if (terms or patterns) else (None, None)
+        self._term_values: dict[str, str] = {}
         self.profile = profile
         self.build = profile == "build"
         # webpack chunk tags like `{1} [aBcDe]` are not peer keys in a build log.
@@ -623,14 +751,25 @@ class Redactor:
             return False  # credentials in the URL are never kept
         return any(host == h or host.endswith("." + h) for h in BUILD_KEEP_URL_HOSTS)
 
+    def _term_value(self, raw: str) -> str:
+        """What a `term` match is tokenised from: the lower-cased entry for a variant
+        of a word ("Anna", "ANNA" and "Annas" are one placeholder), else the
+        matched text lower-cased (a pattern's match)."""
+        value = self._term_values.get(raw)
+        if value is None:
+            value = (self._terms.entry(raw) if self._terms else None) or raw.lower()
+            if len(self._term_values) >= 4096:
+                self._term_values.clear()
+            self._term_values[raw] = value
+        return value
+
     def _replace(self, m: re.Match[str]) -> str:
         kind = GROUP_KIND.get(m.lastgroup or "", m.lastgroup or "")
         raw = m.group()
 
         if kind == "term":
-            # Lower case: "Anna" and "ANNA" are one placeholder. A pattern that
-            # matched nothing (a lookahead alone) has nothing to replace.
-            return self.token("term", raw.lower()) if raw else raw
+            # A pattern that matched nothing (a lookahead alone) has nothing to replace.
+            return self.token("term", self._term_value(raw)) if raw else raw
 
         if kind in ("ipv4", "ipv6"):
             return self._ip(raw)

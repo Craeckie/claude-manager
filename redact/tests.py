@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import unittest
 from unittest import mock
 from collections import Counter
@@ -2377,12 +2378,12 @@ class CustomTermsTests(_ScrubMixin, TestCase):
         return Redactor(salt=b"\x07" * 32, terms=list(terms), patterns=list(patterns))
 
     def test_a_term_is_case_insensitive_and_bounded_by_word_edges(self):
-        out = self._red([TERM]).scrub(f"{TERM} {TERM.upper()} {TERM.lower()}, {TERM}ish x{TERM}\n")
+        out = self._red([TERM]).scrub(f"{TERM} {TERM.upper()} {TERM.lower()}, {TERM}2 x{TERM}\n")
         self.assertEqual(out.count("[TERM-"), 3)
-        self.assertIn(f"{TERM}ish", out)
+        self.assertIn(f"{TERM}2", out)
         self.assertIn(f"x{TERM}", out)
-        # Anna / Annabel
-        self.assertEqual(self._red(["Anna"]).scrub("Annabel Anna\n").count("[TERM-"), 1)
+        # A word of 3 characters has no suffix (Ann / Anna); see CustomTermVariantTests.
+        self.assertEqual(self._red(["Ann"]).scrub("Anna Ann\n").count("[TERM-"), 1)
 
     def test_the_same_word_in_any_case_gets_one_placeholder_per_salt(self):
         red = self._red([TERM])
@@ -2491,7 +2492,7 @@ class CustomTermsTests(_ScrubMixin, TestCase):
         hits = leak_check(f"still {TERM.upper()} and proj-123 here",
                           terms=[TERM], patterns=[r"proj-\d+"])
         self.assertEqual(hits["custom_term"], 2)
-        self.assertEqual(leak_check(f"{TERM}ish", terms=[TERM]).get("custom_term", 0), 0)
+        self.assertEqual(leak_check(f"{TERM}2", terms=[TERM]).get("custom_term", 0), 0)
 
     def test_leak_check_ignores_the_redactors_own_placeholders(self):
         # `\d+` and the word "term" both occur inside "[TERM-123456]".
@@ -2505,6 +2506,155 @@ class CustomTermsTests(_ScrubMixin, TestCase):
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         (d / "terms").write_text(f"{TERM}\n\n  {PHRASE}  \n", encoding="utf-8")
         self.assertEqual(read_entry_file(d / "terms"), [TERM, PHRASE])
+
+
+# Variants one own word matches (idea 822): entry -> texts that must give the entry's placeholder.
+# The names are invented.
+TERM_VARIANTS = {
+    "Müller": [
+        "Müllers", "Müllern", "Müllerhof", "Mülleres", "MÜLLER",       # suffixes, case
+        "Mueller", "Muller", "MUELLER", "Muellers",                       # spelling variants
+        "M%C3%BCller", "m%c3%bcller", "M%C3%BCllers",                     # URL encoding
+        "M\\u00fcller", "M\\u00FCller", "M\\u00dcLLER",                   # JSON escapes
+        "M&uuml;ller", "M&Uuml;ller", "M&#252;ller", "M&#xfc;ller", "M&#xFC;ller", "M&#220;ller",
+    ],
+    "Mueller": ["Müller", "Muller", "Mueller", "Müllers", "M%C3%BCller"],
+    "Weiß": ["Weiss", "WEISS", "Weiß", "Wei%C3%9F", "Wei\\u00df", "Wei&szlig;", "Wei&#223;", "Weißes"],
+    "Max Mustermann": [
+        "max.mustermann", "max_mustermann", "MaxMustermann", "maxmustermann", "Max-Mustermann",
+        "Max+Mustermann", "Max%20Mustermann", "Mustermann, Max", "Mustermann Max",
+        "Mustermann,Max", "Mustermann%2C%20Max", "Mustermann,+Max", "Max Mustermanns",
+        "max.mustermanns",
+    ],
+    "Jürgen Weiß": [
+        "Juergen Weiss", "juergen.weiss", "J%C3%BCrgen+Wei%C3%9F", "Weiss, Jürgen",
+        "JuergenWeiss", "Jürgen Weißes",
+    ],
+    "Erika": ["Erikas", "ERIKA", "Erikahof"],
+    # Entries that start with a spelling class or a non-ASCII letter.
+    "Ümit": ["Uemit", "Umit", "%C3%9Cmit", "&Uuml;mit", "\\u00dcmit", "ÜMIT"],
+    "Ämil": ["Aemil", "Amil", "%C3%84mil", "&auml;mil"],
+    "Éric": ["Éric", "%C3%89ric", "&#233;ric", "\\u00c9ric", "ÉRICS"],
+    "Roßmann": ["Rossmann", "Ro%C3%9Fmann", "Rossmanns", "Roßmannhof"],
+}
+
+# Text that must stay readable next to an entry.
+TERM_NEGATIVES = [
+    ("Max", "Maximum"),               # 3 characters: exact only
+    ("Max", "Maxx"),
+    ("Ann", "Anna"),
+    ("Mustermann", "Muster"),         # a prefix shorter than the term
+    ("Mustermann", "Mustang"),
+    ("Mustermann", "xMustermann"),    # a variant starts at a word start
+    ("Mustermann", "Mustermann2"),    # suffix letters only, no digits
+    ("Mustermann", "Mustermann_x"),
+    ("Max Mustermann", "Maxx Mustermann"),     # the first part takes no suffix
+    ("Max Mustermann", "Max Muster"),
+    ("Max Mustermann", "Mustermann Maxx"),     # reversed: the part at the end takes the suffix
+    ("Müller", "Mülle"),
+    ("Müller", "Mullerx2"),
+]
+
+
+class CustomTermVariantTests(_ScrubMixin, TestCase):
+    """An own word also matches its suffixes, spelling variants, joined phrases and
+    encodings (idea 822), always under the entry's one placeholder."""
+
+    def _red(self, terms):
+        return Redactor(salt=b"\x07" * 32, terms=list(terms))
+
+    def _token(self, entry):
+        out = self._red([entry]).scrub(f"a {entry} b\n")
+        self.assertRegex(out, r"^a \[TERM-[0-9a-f]{6}\] b\n$")
+        return out[2:-3]
+
+    def test_every_variant_gets_the_entrys_placeholder(self):
+        for entry, variants in TERM_VARIANTS.items():
+            red = self._red([entry])
+            token = self._token(entry)
+            for variant in variants:
+                with self.subTest(entry=entry, variant=variant):
+                    self.assertEqual(red.scrub(f"a {variant}, b\n"), f"a {token}, b\n")
+
+    def test_variants_are_found_inside_a_url_or_a_json_string(self):
+        red = self._red(["Müller"])
+        token = self._token("Müller")
+        self.assertEqual(red.scrub("GET /u?name=M%C3%BCller&x=1\n"), f"GET /u?name={token}&x=1\n")
+        self.assertEqual(red.scrub("GET /u?q=hello%20Mueller\n"), f"GET /u?q=hello%20{token}\n")
+        row = json.dumps({"_msg": "user Mueller wrote &uuml; M\u00fcllers"})
+        self.assertEqual(json.loads(red.scrub(row + "\n"))["_msg"], f"user {token} wrote &uuml; {token}")
+
+    def test_what_must_stay_readable_stays(self):
+        for entry, text in TERM_NEGATIVES:
+            with self.subTest(entry=entry, text=text):
+                self.assertEqual(self._red([entry]).scrub(f"a {text} b\n"), f"a {text} b\n")
+
+    def test_different_entries_keep_different_placeholders(self):
+        red = self._red(["Max Mustermann", "Erika Musterfrau", "Mustermann"])
+        out = red.scrub("Max Mustermann, Musterfrau Erika, Mustermanns, Mustermann\n")
+        tokens = re.findall(r"\[TERM-[0-9a-f]{6}\]", out)
+        self.assertEqual(len(tokens), 4)
+        self.assertEqual(len(set(tokens)), 3)
+        self.assertEqual(tokens[2], tokens[3])
+
+    def test_the_placeholder_is_the_old_one_for_the_entry_lowercased(self):
+        # Placeholders already handed out for an exact match must not change.
+        red = self._red(["Müller"])
+        want = red.token("term", "müller")
+        self.assertEqual(red.scrub("Müller\n"), want + "\n")
+        self.assertEqual(red.scrub("Mueller\n"), want + "\n")
+
+    def test_the_placeholder_is_stable_across_runs_and_does_not_depend_on_entry_order(self):
+        a = self._red(["Müller", "Erika"]).scrub("Mueller Erikas\n")
+        b = self._red(["Erika", "Müller"]).scrub("Mueller Erikas\n")
+        self.assertEqual(a, b)
+        self.assertEqual(self._red(["Müller", "Erika"]).scrub("Mueller Erikas\n"), a)
+        other = Redactor(salt=b"\x08" * 32, terms=["Müller", "Erika"]).scrub("Mueller Erikas\n")
+        self.assertNotEqual(other, a)
+
+    def test_the_longer_entry_wins_over_a_shorter_one_it_starts_with(self):
+        red = self._red(["Mustermann", "Mustermannstadt"])
+        out = red.scrub("Mustermannstadt and Mustermannstadts and Mustermanns\n")
+        tokens = re.findall(r"\[TERM-[0-9a-f]{6}\]", out)
+        self.assertEqual(len(tokens), 3)
+        self.assertEqual(tokens[0], tokens[1])
+        self.assertNotEqual(tokens[0], tokens[2])
+
+    def test_a_variant_that_could_open_an_email_address_leaves_no_domain(self):
+        red = self._red(["Mueller", "Max Mustermann"])
+        for line in ("mail Mueller@example.com now", "mail muellers.x@example.com now",
+                     "mail max.mustermann@example.com now", "mail max_mustermann@example.com now"):
+            out = red.scrub(line + "\n")
+            self.assertNotIn("example.com", out, line)
+            self.assertNotIn("ustermann", out.lower(), line)
+            self.assertNotIn("mueller", out.lower(), line)
+
+    def test_regex_entries_keep_the_token_of_their_matched_text(self):
+        red = Redactor(salt=b"\x07" * 32, terms=["Müller"], patterns=[r"proj-\d+"])
+        out = red.scrub("proj-12 proj-13\n")
+        a, b = out.split()
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, red.token("term", "proj-12"))
+
+    def test_the_leak_check_finds_every_variant_the_redactor_catches(self):
+        for entry, variants in TERM_VARIANTS.items():
+            for variant in variants:
+                with self.subTest(entry=entry, variant=variant):
+                    self.assertEqual(leak_check(f"a {variant} b", terms=[entry])["custom_term"], 1)
+                    out = self._red([entry]).scrub(f"a {variant} b\n")
+                    self.assertEqual(leak_check(out, terms=[entry]).get("custom_term", 0), 0)
+        for entry, text in TERM_NEGATIVES:
+            with self.subTest(entry=entry, text=text):
+                self.assertEqual(leak_check(f"a {text} b", terms=[entry]).get("custom_term", 0), 0)
+
+    def test_many_entries_compile_and_run_in_reasonable_time(self):
+        entries = [f"Name{chr(97 + i % 26)}{chr(97 + i // 26 % 26)}{i} Surnäme{i}" for i in range(300)]
+        text = ("2025-01-15 12:00:00 INFO request id=77 user Surname Namexx " * 40 + "\n") * 200
+        red = self._red(entries)
+        start = time.monotonic()
+        out = red.scrub(text + "Surname5 Namefg5\n")
+        self.assertLess(time.monotonic() - start, 20)
+        self.assertEqual(out.count("[TERM-"), 0)
 
 
 class CustomTermsViewTests(TestCase):

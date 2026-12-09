@@ -149,7 +149,7 @@ def leak_check(
     didn't — minus the keep-list (loopback, multicast, TEST-NET, private,
     Tailscale, ::1, ...). A JSON-lines row is checked value by value,
     decoded, the way the redactor scrubbed it. The user's own `terms` (whole
-    words, any case) and `patterns` (regexes) count as `custom_term` when one is
+    words, any case, with the variants the redactor matches) and `patterns` (regexes) count as `custom_term` when one is
     still there."""
     matchers = _custom_matchers(tuple(terms or ()), tuple(patterns or ())) if (terms or patterns) else []
     row = json_row(line.rstrip("\r\n"))
