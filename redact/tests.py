@@ -794,6 +794,50 @@ class ViewTests(TestCase):
         stats = dest.with_name(dest.name + ".redaction-stats")
         self.assertTrue(stats.is_file())
 
+    def test_result_carries_the_agent_path_relative_to_the_root(self):
+        resp = self._upload("2025-01-15-router", "host.log", b"hello\n")
+        self.assertEqual(resp.status_code, 200)
+        dest = _one_log(self.log_root, "2025-01-15-router", "host.log")
+        expected = (
+            "log-analysis/uploaded-logs/2025-01-15-router/logs/" + dest.name
+        )
+        self.assertEqual(resp.context["result"]["agent_path"], expected)
+        body = resp.content.decode()
+        self.assertIn(f'data-agent-path="{expected}"', body)
+        self.assertNotIn(str(self.log_root), resp.context["result"]["agent_path"])
+        # The button ships in the result partial, so every upload path gets it.
+        self.assertIn("Copy for agent", body)
+
+    def test_agent_path_of_a_project_case_has_no_absolute_root(self):
+        from core.models import Project
+
+        Project.objects.create(name="Sample", folder="sample-project")
+        resp = self._upload("sample-project", "host.log", b"hello\n")
+        self.assertEqual(resp.status_code, 200)
+        agent_path = resp.context["result"]["agent_path"]
+        self.assertTrue(
+            agent_path.startswith("log-analysis/uploaded-logs/sample-project/logs/"), agent_path
+        )
+        self.assertNotIn(str(self.log_root), agent_path)
+
+    def test_paste_fallback_result_carries_the_agent_path(self):
+        resp = self.client.post(
+            "/redact/paste/",
+            {"case": "2025-01-15-router", "filename": "p.log", "content": "hello\n"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, 'data-agent-path="log-analysis/uploaded-logs/2025-01-15-router/logs/')
+
+    def test_note_field_is_never_a_named_form_field(self):
+        """The note goes only into the copied message; a name would let a form post
+        carry it to the server."""
+        resp = self.client.get("/redact/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode()
+        match = re.search(r'<textarea[^>]*id="redact-note"[^>]*>', html)
+        self.assertIsNotNone(match, "note field missing")
+        self.assertNotIn("name=", match.group(0))
+
     def test_package_scoped_upload_keeps_every_line_and_skips_the_process_filter(self):
         """A package-scoped export (here com.example.notes) once went through here
         and every one of its body lines was dropped because none carried a

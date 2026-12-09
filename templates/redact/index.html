@@ -96,6 +96,16 @@
   </div>
 
   {% comment %}
+    The note (static/js/redact.js shows it): added to the "Copy for agent" message and nothing
+    else. It has no name attribute and the script never puts it in a request.
+  {% endcomment %}
+  <div class="redact-field" id="redact-note-field" hidden>
+    <label for="redact-note">What's wrong? <span class="redact-optional">(optional)</span></label>
+    <textarea id="redact-note" rows="3"
+              placeholder="added to the Copy for agent message; it stays in this browser"></textarea>
+  </div>
+
+  {% comment %}
     The JS paste section (static/js/redact.js shows it; without JS the <noscript> form
     below is what works). Own words and expressions live in this browser's localStorage and
     are sent only as per-request headers.

@@ -229,6 +229,73 @@
     results.insertBefore(li, results.firstChild);
   }
 
+  // ---- Copy for agent ------------------------------------------------------------------
+  // Every saved result carries data-agent-path (the file relative to the log-analysis
+  // root). The message is that path plus the optional note, built here from the note field,
+  // which has no name and is never sent anywhere. Without JS the result shows the path-only
+  // message in a read-only box instead of this button.
+
+  var noteField = document.getElementById("redact-note-field");
+  var note = document.getElementById("redact-note");
+  if (noteField) noteField.hidden = false;
+
+  function agentMessage(path) {
+    var text = "Look at the log I uploaded: " + path;
+    var extra = note ? note.value.trim() : "";
+    return extra ? text + "\n\n" + extra : text;
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(function () { return selectCopy(text); });
+    }
+    return selectCopy(text);
+  }
+
+  function selectCopy(text) {
+    return new Promise(function (resolve, reject) {
+      var box = document.createElement("textarea");
+      box.value = text;
+      box.setAttribute("readonly", "");
+      box.style.position = "fixed";
+      box.style.opacity = "0";
+      document.body.appendChild(box);
+      box.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { /* refused */ }
+      document.body.removeChild(box);
+      if (ok) resolve(); else reject(new Error("copy refused"));
+    });
+  }
+
+  function enhanceResults(root) {
+    root.querySelectorAll(".redact-agent-copy").forEach(function (button) {
+      button.hidden = false;
+      var line = button.parentNode.querySelector(".redact-agent-line");
+      if (line) line.hidden = true;
+    });
+  }
+  enhanceResults(results);
+
+  results.addEventListener("click", function (e) {
+    var button = e.target.closest && e.target.closest(".redact-agent-copy");
+    if (!button) return;
+    var item = button.closest("[data-agent-path]");
+    if (!item) return;
+    copyText(agentMessage(item.dataset.agentPath)).then(function () {
+      button.textContent = "Copied";
+      setTimeout(function () { button.textContent = "Copy for agent"; }, 2000);
+    }, function () {
+      // Refused (no permission, insecure page): show the message to copy by hand.
+      var line = button.parentNode.querySelector(".redact-agent-line");
+      if (line) {
+        line.value = agentMessage(item.dataset.agentPath);
+        line.hidden = false;
+        line.select();
+      }
+    });
+  });
+
   // ---- upload (dropped files and pasted text) -----------------------------------------
 
   function uploadOne(file, profile) {
@@ -254,6 +321,7 @@
             return;
           }
           results.insertAdjacentHTML("afterbegin", html);
+          enhanceResults(results.firstElementChild);
           // Adopt the case the SERVER resolved, so the rest of this batch lands in
           // the same folder under the same salt. Without this each file would mint
           // its own timestamp and a drop straddling a minute tick would split across

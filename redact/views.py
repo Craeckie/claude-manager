@@ -26,6 +26,7 @@ import itertools
 import json
 import os
 from collections import Counter
+from pathlib import Path
 
 from django.conf import settings
 from django.core.exceptions import SuspiciousFileOperation
@@ -380,6 +381,7 @@ def _do_redact(request, case_name, filename, hosts, read, profile="auto", terms=
         "case": case_name,
         "profile": profile,
         "path": str(dest),
+        "agent_path": _agent_path(dest),
         "filename": dest.name,
         "line_count": line_count,
         "stats": dict(redactor.stats),
@@ -390,6 +392,22 @@ def _do_redact(request, case_name, filename, hosts, read, profile="auto", terms=
         "warning": _filter_warning(logfilter),
     }
     return dest, result, 200
+
+
+# Where an agent finds LOG_ANALYSIS_ROOT: the deployed root is the workspace's
+# log-analysis/uploaded-logs folder, so a saved file is <prefix>/<case>/logs/<file>.
+AGENT_PATH_PREFIX = "log-analysis/uploaded-logs"
+
+
+def _agent_path(dest: Path) -> str:
+    """The saved file as an agent sees it: its path relative to LOG_ANALYSIS_ROOT under
+    AGENT_PATH_PREFIX, never the absolute root of this deployment."""
+    root = paths.log_analysis_root()
+    try:
+        relative = dest.relative_to(root)
+    except ValueError:
+        relative = dest.resolve().relative_to(root.resolve())
+    return f"{AGENT_PATH_PREFIX}/{relative.as_posix()}"
 
 
 @require_POST
