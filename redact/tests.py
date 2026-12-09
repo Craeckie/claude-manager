@@ -794,6 +794,7 @@ class ViewTests(TestCase):
         stats = dest.with_name(dest.name + ".redaction-stats")
         self.assertTrue(stats.is_file())
 
+    @override_settings(REDACT_AGENT_PATH_PREFIX="")  # a dev .env may set it
     def test_result_carries_the_agent_path_relative_to_the_root(self):
         """No prefix configured: the path is <case>/logs/<file>, never the absolute root."""
         resp = self._upload("2025-01-15-router", "host.log", b"hello\n")
@@ -2595,7 +2596,7 @@ TERM_VARIANTS = {
     "Ümit": ["Uemit", "Umit", "%C3%9Cmit", "&Uuml;mit", "\\u00dcmit", "ÜMIT"],
     "Ämil": ["Aemil", "Amil", "%C3%84mil", "&auml;mil"],
     "Éric": ["Éric", "%C3%89ric", "&#233;ric", "\\u00c9ric", "ÉRICS"],
-    "Roßmann": ["Rossmann", "Ro%C3%9Fmann", "Rossmanns", "Roßmannhof"],
+    "Roßberg": ["Rossberg", "Ro%C3%9Fberg", "Rossbergs", "Roßberghof"],
 }
 
 # Text that must stay readable next to an entry.

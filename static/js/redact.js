@@ -230,10 +230,11 @@
   }
 
   // ---- Copy for agent ------------------------------------------------------------------
-  // Every saved result carries data-agent-path (the file relative to the log-analysis
-  // root). The message is that path plus the optional note, built here from the note field,
-  // which has no name and is never sent anywhere. Without JS the result shows the path-only
-  // message in a read-only box instead of this button.
+  // Every saved result carries data-agent-path (the file relative to the configured
+  // LOG_ANALYSIS_ROOT, under REDACT_AGENT_PATH_PREFIX). The message is that path plus the
+  // optional note, built here from the note field, which has no name and is never sent
+  // anywhere. Without JS the result shows the path-only message in a read-only box instead
+  // of this button.
 
   var noteField = document.getElementById("redact-note-field");
   var note = document.getElementById("redact-note");
