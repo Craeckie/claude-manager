@@ -164,6 +164,10 @@ MEDIA_ROOT = BASE_DIR / "media"
 # refuses uploads rather than 500ing (see redact/paths.py NotConfigured).
 LOG_ANALYSIS_ROOT = os.environ.get("LOG_ANALYSIS_ROOT", "")
 
+# REDACT_AGENT_PATH_PREFIX: what the "Copy for agent" path starts with, i.e. where
+# LOG_ANALYSIS_ROOT sits as the agent sees it. Empty -> <case>/logs/<file>.
+REDACT_AGENT_PATH_PREFIX = os.environ.get("REDACT_AGENT_PATH_PREFIX", "")
+
 # REDACT_BUILD_CASES: comma-separated case names whose logs always use the
 # redactor's "build" profile (package-manager / image-build runs). Other logs
 # are detected from their first lines; see redact/log_redact.py.

@@ -795,12 +795,11 @@ class ViewTests(TestCase):
         self.assertTrue(stats.is_file())
 
     def test_result_carries_the_agent_path_relative_to_the_root(self):
+        """No prefix configured: the path is <case>/logs/<file>, never the absolute root."""
         resp = self._upload("2025-01-15-router", "host.log", b"hello\n")
         self.assertEqual(resp.status_code, 200)
         dest = _one_log(self.log_root, "2025-01-15-router", "host.log")
-        expected = (
-            "log-analysis/uploaded-logs/2025-01-15-router/logs/" + dest.name
-        )
+        expected = "2025-01-15-router/logs/" + dest.name
         self.assertEqual(resp.context["result"]["agent_path"], expected)
         body = resp.content.decode()
         self.assertIn(f'data-agent-path="{expected}"', body)
@@ -808,25 +807,42 @@ class ViewTests(TestCase):
         # The button ships in the result partial, so every upload path gets it.
         self.assertIn("Copy for agent", body)
 
+    def test_agent_path_gets_the_configured_prefix(self):
+        for prefix in ("logs-root/uploads", "/logs-root/uploads/", "logs-root/uploads//"):
+            with self.subTest(prefix=prefix), override_settings(REDACT_AGENT_PATH_PREFIX=prefix):
+                resp = self._upload("2025-01-15-router", "host.log", b"hello\n")
+                self.assertEqual(resp.status_code, 200)
+                agent_path = resp.context["result"]["agent_path"]
+                self.assertTrue(
+                    agent_path.startswith("logs-root/uploads/2025-01-15-router/logs/"), agent_path
+                )
+                self.assertNotIn("//", agent_path)
+                self.assertNotIn(str(self.log_root), agent_path)
+                self.assertContains(resp, f'data-agent-path="{agent_path}"')
+
     def test_agent_path_of_a_project_case_has_no_absolute_root(self):
         from core.models import Project
 
         Project.objects.create(name="Sample", folder="sample-project")
-        resp = self._upload("sample-project", "host.log", b"hello\n")
+        with override_settings(REDACT_AGENT_PATH_PREFIX="logs-root/uploads"):
+            resp = self._upload("sample-project", "host.log", b"hello\n")
         self.assertEqual(resp.status_code, 200)
         agent_path = resp.context["result"]["agent_path"]
         self.assertTrue(
-            agent_path.startswith("log-analysis/uploaded-logs/sample-project/logs/"), agent_path
+            agent_path.startswith("logs-root/uploads/sample-project/logs/"), agent_path
         )
         self.assertNotIn(str(self.log_root), agent_path)
 
     def test_paste_fallback_result_carries_the_agent_path(self):
-        resp = self.client.post(
-            "/redact/paste/",
-            {"case": "2025-01-15-router", "filename": "p.log", "content": "hello\n"},
-        )
+        with override_settings(REDACT_AGENT_PATH_PREFIX="logs-root/uploads"):
+            resp = self.client.post(
+                "/redact/paste/",
+                {"case": "2025-01-15-router", "filename": "p.log", "content": "hello\n"},
+            )
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, 'data-agent-path="log-analysis/uploaded-logs/2025-01-15-router/logs/')
+        self.assertContains(
+            resp, 'data-agent-path="logs-root/uploads/2025-01-15-router/logs/'
+        )
 
     def test_note_field_is_never_a_named_form_field(self):
         """The note goes only into the copied message; a name would let a form post

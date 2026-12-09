@@ -394,20 +394,16 @@ def _do_redact(request, case_name, filename, hosts, read, profile="auto", terms=
     return dest, result, 200
 
 
-# Where an agent finds LOG_ANALYSIS_ROOT: the deployed root is the workspace's
-# log-analysis/uploaded-logs folder, so a saved file is <prefix>/<case>/logs/<file>.
-AGENT_PATH_PREFIX = "log-analysis/uploaded-logs"
-
-
 def _agent_path(dest: Path) -> str:
-    """The saved file as an agent sees it: its path relative to LOG_ANALYSIS_ROOT under
-    AGENT_PATH_PREFIX, never the absolute root of this deployment."""
+    """The saved file as an agent sees it: its path relative to LOG_ANALYSIS_ROOT,
+    under REDACT_AGENT_PATH_PREFIX when set, never the absolute root."""
     root = paths.log_analysis_root()
     try:
         relative = dest.relative_to(root)
     except ValueError:
         relative = dest.resolve().relative_to(root.resolve())
-    return f"{AGENT_PATH_PREFIX}/{relative.as_posix()}"
+    prefix = (getattr(settings, "REDACT_AGENT_PATH_PREFIX", "") or "").strip("/")
+    return f"{prefix}/{relative.as_posix()}" if prefix else relative.as_posix()
 
 
 @require_POST
