@@ -40,6 +40,20 @@
 {% include "core/_project_ideas.html" %}
 </div>
 
+<section class="project-recurring">
+  <div class="project-ideas-head">
+    <h2>Recurring tasks</h2>
+    <a class="admin-link add-idea-link" href="{% url 'core:recurring_new' %}?project={{ project.folder|urlencode }}&amp;from=project">Add recurring task</a>
+  </div>
+  {% if recurring_tasks %}
+  <ul class="recurring-list">
+    {% for task in recurring_tasks %}
+    {% include "core/_recurring_task.html" %}
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
 <section class="detail-activity">
   <h2>Activity</h2>
   {% include "core/_activity_list.html" %}

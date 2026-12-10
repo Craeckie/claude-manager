@@ -16,7 +16,7 @@ from django.core.files.base import ContentFile
 from django.db.models import Q
 from django.utils import timezone
 
-from .forms import IdeaEditForm, IdeaForm, ProjectForm
+from .forms import IdeaEditForm, IdeaForm, ProjectForm, RecurringTaskForm
 from .models import (
     APPENDABLE_FIELDS,
     Artifact,
@@ -25,6 +25,7 @@ from .models import (
     Idea,
     OPEN_IDEA_STATUSES,
     Project,
+    RecurringTask,
     REVISION_FIELDS,
     Screenshot,
     SCREENSHOT_EXTENSIONS,
@@ -227,6 +228,7 @@ def idea_to_dict(idea, include_prompt=True):
         "review": idea.review,
         "commits": idea.commits,
         "needs_verification": idea.needs_verification,
+        "recurring_id": idea.recurring_id,
         "status": idea.status,
         "status_display": idea.get_status_display(),
         "created_at": idea.created_at.isoformat(),
@@ -413,9 +415,12 @@ def _search_ideas(qs, q):
 
 
 def list_ideas(
-    project=None, status=None, kind=None, open_only=False, commit=None, q=None, full=True
+    project=None, status=None, kind=None, open_only=False, commit=None, q=None, full=True,
+    recurring=None,
 ):
     qs = Idea.objects.select_related("project")
+    if recurring is not None:
+        qs = qs.filter(recurring=_get_recurring(recurring))
     if full:
         qs = qs.prefetch_related("screenshots", "artifacts")
     if project is not None:
@@ -803,3 +808,228 @@ def sync_git_status():
             }
         )
     return results
+
+
+# ---------------------------------------------------------------------------
+# Recurring tasks (#836)
+# ---------------------------------------------------------------------------
+
+# How much of the previous run's report a new run's context quotes: enough for a
+# baseline (last price, last merged tag), not a second copy of a long report.
+LAST_RUN_REPORT_MAX_CHARS = 3000
+
+# update_recurring's text fields that append/prepend can add to.
+RECURRING_APPENDABLE_FIELDS = ("goal", "context", "procedure")
+
+RECURRING_UPDATE_OPTIONS = ("append", "prepend", "if_unmodified_since")
+
+# Appended to every run's notes, so the procedure keeps improving on the task instead
+# of only on the run that found the problem.
+RUN_INSTRUCTION = (
+    "This idea is a run of recurring task {label} ({title}). If its procedure turned out "
+    "wrong or incomplete, fix it on the task with update_recurring(task_id={pk}), not only "
+    "here, and say so in the report."
+)
+
+
+def _get_recurring(task_id):
+    if isinstance(task_id, str):
+        task_id = task_id.strip().upper().removeprefix("R")
+        if not task_id.isdigit():
+            raise Invalid(f"a recurring task id is a number (or R<number>), not {task_id!r}")
+    try:
+        return RecurringTask.objects.with_runs().get(pk=int(task_id))
+    except RecurringTask.DoesNotExist:
+        raise NotFound(f"no recurring task with id {task_id!r}")
+
+
+def _iso(value):
+    return value.isoformat() if value else None
+
+
+def recurring_to_row(task):
+    """The compact shape: enough to pick a task and see whether it is due."""
+    return {
+        "id": task.pk,
+        "label": task.label,
+        "project_folder": task.project.folder,
+        "project_name": task.project.name,
+        "title": task.title,
+        "cadence_days": task.cadence_days,
+        "active": task.active,
+        "due": task.is_due,
+        "next_due_at": _iso(task.next_due_at),
+        "last_run_id": task.last_run,
+        "last_run_at": _iso(task._run_info("last_run_at")),
+        "last_run_status": task._run_info("last_run_status"),
+        "open_run_id": task.open_run,
+    }
+
+
+def recurring_to_dict(task):
+    return {
+        **recurring_to_row(task),
+        "project_id": task.project_id,
+        "kind": task.kind,
+        "priority": task.priority,
+        "needs_verification": task.needs_verification,
+        "review_plan_each_run": task.review_plan_each_run,
+        "goal": task.goal,
+        "context": task.context,
+        "procedure": task.procedure,
+        "run_count": task._run_info("run_count"),
+        "created_at": task.created_at.isoformat(),
+        "updated_at": task.updated_at.isoformat(),
+    }
+
+
+def _search_recurring(qs, q):
+    for word in q.split():
+        qs = qs.filter(
+            Q(title__icontains=word)
+            | Q(goal__icontains=word)
+            | Q(procedure__icontains=word)
+            | Q(project__folder__icontains=word)
+            | Q(project__name__icontains=word)
+        )
+    return qs
+
+
+def list_recurring(project=None, q=None, due_only=False, include_paused=False, full=False):
+    """Recurring tasks, due ones first, then by project and title."""
+    qs = RecurringTask.objects.with_runs()
+    if project is not None:
+        qs = qs.filter(project=_resolve_project(project))
+    if not include_paused:
+        qs = qs.filter(active=True)
+    if q:
+        qs = _search_recurring(qs, q)
+    tasks = sorted(qs, key=lambda t: (not t.is_due, t.project.name.lower(), t.title.lower(), t.pk))
+    if due_only:
+        tasks = [t for t in tasks if t.is_due]
+    to_dict = recurring_to_dict if full else recurring_to_row
+    return [to_dict(t) for t in tasks]
+
+
+def get_recurring(task_id):
+    return recurring_to_dict(_get_recurring(task_id))
+
+
+def _recurring_data(data):
+    """Resolve a project given as a folder to the pk the form binds."""
+    if "project" in data:
+        data = {**data, "project": _resolve_project(data["project"]).pk}
+    return data
+
+
+def create_recurring(project_ref, data):
+    _reject_unknown_keys(data, [f for f in RecurringTaskForm.Meta.fields if f != "project"])
+    # A form binds an omitted checkbox as False; an omitted `active` means the default.
+    data = _recurring_data({"active": True, **data, "project": project_ref})
+    task = _save_via_form(RecurringTaskForm, data, instance=RecurringTask())
+    return recurring_to_dict(_get_recurring(task.pk))
+
+
+def update_recurring(task_id, data):
+    """A partial update, like update_idea: given fields replace, `append`/`prepend` add to
+    goal, context or procedure. `if_unmodified_since` refuses the write when the task was
+    changed after that updated_at (tasks keep no per-field history, so any change counts)."""
+    options = {k: data[k] for k in RECURRING_UPDATE_OPTIONS if k in data}
+    data = {k: v for k, v in data.items() if k not in RECURRING_UPDATE_OPTIONS}
+    _reject_unknown_keys(data, RecurringTaskForm.Meta.fields)
+    task = _get_recurring(task_id)
+    if "if_unmodified_since" in options:
+        since = _parse_since(options["if_unmodified_since"])
+        if task.updated_at > since:
+            raise Invalid(
+                f"recurring task {task.label} changed at {task.updated_at.isoformat()}, after "
+                f"{since.isoformat()}. Nothing was written; re-read it with get_recurring and redo "
+                "the change on the current text."
+            )
+    written = dict(data)
+    for option in ("prepend", "append"):
+        value = options.get(option)
+        if value is None:
+            continue
+        if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
+            raise Invalid(f"{option} must be an object of {{field: text}}")
+        unknown = sorted(set(value) - set(RECURRING_APPENDABLE_FIELDS))
+        if unknown:
+            raise Invalid(
+                f"{option} cannot take {', '.join(unknown)}; it takes {', '.join(RECURRING_APPENDABLE_FIELDS)}"
+            )
+        for field, text in value.items():
+            if field in data:
+                raise Invalid(f"{field} is both replaced and given in {option}; pick one")
+            current = written.get(field, getattr(task, field))
+            if option == "prepend":
+                written[field] = _join(text, current) if current.strip() else text
+            else:
+                written[field] = _join(current, text) if current.strip() else text
+    written = _recurring_data(written)
+    merged = {field: getattr(task, field) for field in RecurringTaskForm.Meta.fields}
+    merged["project"] = task.project_id
+    merged.update(written)
+    _save_via_form(RecurringTaskForm, merged, instance=task)
+    return {**recurring_to_dict(_get_recurring(task.pk)), "updated": sorted(written)}
+
+
+def _quote(text):
+    return "\n".join(f"> {line}" if line.strip() else ">" for line in text.splitlines())
+
+
+def _last_run_section(task):
+    last_id = task.last_run
+    if last_id is None:
+        return f"**Last run:** none, this is the first run of recurring task {task.label}."
+    last = Idea.objects.get(pk=last_id)
+    head = (
+        f"**Last run:** [#{last.pk}](/ideas/{last.pk}/) \"{last.title}\", started "
+        f"{timezone.localdate(last.created_at).isoformat()}, now {last.get_status_display().lower()}."
+    )
+    report = last.report.strip()
+    if not report:
+        return head + " It has no report."
+    if len(report) > LAST_RUN_REPORT_MAX_CHARS:
+        report = report[:LAST_RUN_REPORT_MAX_CHARS].rstrip() + f"\n\n… (cut; the whole report is on #{last.pk})"
+    return f"{head} Its report:\n\n{_quote(report)}"
+
+
+def run_recurring(task_id, notes="", title=""):
+    """Start a run: a new idea from the task, linked to it (#836).
+
+    The procedure becomes the plan, so the run starts as planned and can be worked right
+    away -- unless the task asks for a plan review each run, or has no procedure. The
+    context ends with the last run's report as the baseline. Refused while another run
+    is still open: that run is the one to work on.
+    """
+    if not isinstance(notes, str) or not isinstance(title, str):
+        raise Invalid("notes and title must be strings")
+    task = _get_recurring(task_id)
+    if task.open_run is not None:
+        raise Invalid(
+            f"recurring task {task.label} already has an open run: #{task.open_run} "
+            f"({task._run_info('open_run_status')}). Work on that idea (get_idea), or finish or "
+            "abandon it before starting another run."
+        )
+    title = title.strip() or f"{task.title} — {timezone.localdate().isoformat()}"
+    context = _join(task.context.strip(), _last_run_section(task)) if task.context.strip() else _last_run_section(task)
+    instruction = RUN_INSTRUCTION.format(label=task.label, title=task.title, pk=task.pk)
+    run_notes = _join(f"**For this run:** {notes.strip()}", instruction) if notes.strip() else instruction
+    planned = bool(task.procedure.strip()) and not task.review_plan_each_run
+    idea = Idea(
+        project=task.project,
+        recurring=task,
+        title=title[:200],
+        kind=task.kind,
+        priority=task.priority,
+        needs_verification=task.needs_verification,
+        goal=task.goal,
+        context=context,
+        notes=run_notes,
+        plan=task.procedure,
+        status=Idea.Status.PLANNED if planned else Idea.Status.NEW,
+    )
+    idea.full_clean(exclude=["commits"])
+    idea.save()
+    return idea_to_dict(_get_idea(idea.pk))

@@ -130,6 +130,7 @@ def idea_list(request, body):
         # Full by default, unlike the MCP tool: the web card, the curl uploads and
         # CLAUDE.md's "GET /api/ideas/<id>/" checks all expect the whole record.
         full=(request.GET.get("full") or "1").strip().lower() not in ("0", "false"),
+        recurring=request.GET.get("recurring"),
     )
 
 
@@ -151,6 +152,39 @@ def idea_history(request, pk, body):
 @api_view("POST")
 def idea_transition(request, pk, body):
     return services.transition_idea(pk, body.get("target"))
+
+
+@api_view("GET", "POST")
+def recurring_list(request, body):
+    if request.method == "GET":
+        return services.list_recurring(
+            project=request.GET.get("project"),
+            q=request.GET.get("q"),
+            due_only=_truthy(request.GET.get("due")),
+            include_paused=_truthy(request.GET.get("paused")),
+            # Full by default, like /api/ideas/; the lookup hook asks for rows.
+            full=(request.GET.get("full") or "1").strip().lower() not in ("0", "false"),
+        )
+    body = dict(body)
+    project = body.pop("project", None)
+    if project is None:
+        raise services.Invalid("missing project")
+    return services.create_recurring(project, body), 201
+
+
+@api_view("GET", "PATCH")
+def recurring_detail(request, pk, body):
+    if request.method == "GET":
+        return services.get_recurring(pk)
+    return services.update_recurring(pk, body)
+
+
+@api_view("POST")
+def recurring_run(request, pk, body):
+    unknown = set(body) - {"notes", "title"}
+    if unknown:
+        raise services.Invalid(f"unknown field(s): {', '.join(sorted(unknown))}")
+    return services.run_recurring(pk, notes=body.get("notes", ""), title=body.get("title", "")), 201
 
 
 @api_view("POST")

@@ -11,6 +11,7 @@ _REF_IDEA = {"$ref": "#/components/schemas/Idea"}
 _REF_ERROR = {"$ref": "#/components/schemas/Error"}
 _REF_VALIDATION_ERROR = {"$ref": "#/components/schemas/ValidationError"}
 _REF_ARTIFACT = {"$ref": "#/components/schemas/Artifact"}
+_REF_RECURRING = {"$ref": "#/components/schemas/RecurringTask"}
 
 
 def _json(schema):
@@ -125,8 +126,106 @@ def _idea_update_body():
     )
 
 
+def _recurring_paths():
+    run_body = {
+        "required": False,
+        **_json(
+            {
+                "type": "object",
+                "properties": s.RECURRING_RUN_SCHEMAS,
+                "additionalProperties": False,
+            }
+        ),
+    }
+    return {
+        "/api/recurring/": {
+            "get": {
+                "operationId": "list_recurring",
+                "summary": "List recurring tasks",
+                "description": "Active recurring tasks, due ones first, then by project and title.",
+                "parameters": [
+                    _query_param("project", "A project id or folder name."),
+                    _query_param("q", "Words that must all appear in title, goal, procedure or project."),
+                    _query_param("due", "Set to 1/true for due tasks only.", schema_type="boolean"),
+                    _query_param("paused", "Set to 1/true to include paused tasks.", schema_type="boolean"),
+                    _query_param(
+                        "full",
+                        "Set to 0/false for compact rows (RecurringTaskRow). Defaults to full.",
+                        schema_type="boolean",
+                    ),
+                ],
+                "responses": {
+                    "200": _response("The matching tasks.", _array(_REF_RECURRING)),
+                    "400": _RESP_400,
+                    "404": _RESP_404,
+                },
+            },
+            "post": {
+                "operationId": "create_recurring",
+                "summary": "Create a recurring task",
+                "requestBody": _write_body(
+                    s.RECURRING_FIELD_SCHEMAS,
+                    s.RECURRING_UPDATE_FIELDS,
+                    ["project", "title"],
+                    "Fields for a new recurring task; project is an id or a folder name.",
+                ),
+                "responses": {
+                    "201": _response("The new task.", _REF_RECURRING),
+                    "400": _RESP_400,
+                    "404": _RESP_404,
+                    "422": _RESP_422,
+                },
+            },
+        },
+        "/api/recurring/{pk}/": {
+            "get": {
+                "operationId": "get_recurring",
+                "summary": "Get a recurring task",
+                "parameters": [_pk_param("The task's id.")],
+                "responses": {"200": _response("The task.", _REF_RECURRING), "404": _RESP_404},
+            },
+            "patch": {
+                "operationId": "update_recurring",
+                "summary": "Update a recurring task",
+                "description": "Partial update. The answer is the task plus `updated` (field names written).",
+                "parameters": [_pk_param("The task's id.")],
+                "requestBody": _write_body(
+                    {**s.RECURRING_FIELD_SCHEMAS, **s.RECURRING_UPDATE_OPTION_SCHEMAS},
+                    (*s.RECURRING_UPDATE_FIELDS, *s.RECURRING_UPDATE_OPTION_SCHEMAS),
+                    [],
+                    "Partial update -- a given field replaces the stored value; append/prepend add to it.",
+                ),
+                "responses": {
+                    "200": _response("The updated task.", _REF_RECURRING),
+                    "400": _RESP_400,
+                    "404": _RESP_404,
+                    "422": _RESP_422,
+                },
+            },
+        },
+        "/api/recurring/{pk}/run/": {
+            "post": {
+                "operationId": "run_recurring",
+                "summary": "Start a run of a recurring task",
+                "description": (
+                    "Creates an idea from the task (procedure as plan, last run's report in the "
+                    "context). Refused with 400 while another run is open."
+                ),
+                "parameters": [_pk_param("The task's id.")],
+                "requestBody": run_body,
+                "responses": {
+                    "201": _response("The new run.", _REF_IDEA),
+                    "400": _RESP_400,
+                    "404": _RESP_404,
+                },
+            }
+        },
+    }
+
+
 def _paths():
     return {
+        **_recurring_paths(),
         "/api/projects/": {
             "get": {
                 "operationId": "list_projects",
@@ -288,6 +387,11 @@ def _paths():
                         "title, kind, status, has_plan, has_report, goal cut to 160 chars) "
                         "instead of full records. Defaults to full.",
                         schema_type="boolean",
+                    ),
+                    _query_param(
+                        "recurring",
+                        "A recurring task's id: only its runs, newest first.",
+                        schema_type="integer",
                     ),
                 ],
                 "responses": {
@@ -505,6 +609,8 @@ def build_schema(request):
                 "Transition": s.TRANSITION_SCHEMA,
                 "Screenshot": s.SCREENSHOT_SCHEMA,
                 "Artifact": s.ARTIFACT_SCHEMA,
+                "RecurringTask": s.RECURRING_SCHEMA,
+                "RecurringTaskRow": s.RECURRING_ROW_SCHEMA,
             }
         },
     }

@@ -1,6 +1,6 @@
 from django import forms
 
-from .models import Idea, Project, normalize_tags
+from .models import Idea, Project, RecurringTask, normalize_tags
 
 
 class TagsField(forms.Field):
@@ -93,3 +93,46 @@ class ProjectForm(forms.ModelForm):
         model = Project
         fields = ["name", "folder", "description", "tags"]
         field_classes = {"tags": TagsField}
+
+
+class RecurringTaskForm(forms.ModelForm):
+    """A recurring task (#836), for the web form, the API and MCP alike.
+
+    `project` is included: the task's project is chosen in the add form, and an update
+    may move it. The services resolve a folder name to a pk before binding.
+    """
+
+    class Meta:
+        model = RecurringTask
+        fields = [
+            "project", "title", "priority", "kind", "needs_verification", "review_plan_each_run",
+            "cadence_days", "active", "goal", "context", "procedure",
+        ]
+        widgets = {
+            "goal": forms.Textarea(attrs={"rows": 3}),
+            "context": forms.Textarea(attrs={"rows": 4}),
+            "procedure": forms.Textarea(attrs={"rows": 10}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["project"].empty_label = None
+        self.fields["project"].queryset = Project.objects.order_by("name")
+        # Like an idea's: omitted means the default, never an empty choice.
+        for name, choices in (("kind", Idea.Kind.choices), ("priority", Idea.Priority.choices)):
+            self.fields[name].required = False
+            self.fields[name].choices = choices
+        self.fields["cadence_days"].min_value = 1
+        self.fields["cadence_days"].widget.attrs["min"] = 1
+
+    def clean_priority(self):
+        return self.cleaned_data.get("priority") or Idea.Priority.MEDIUM
+
+    def clean_kind(self):
+        return self.cleaned_data.get("kind") or Idea.Kind.OTHER
+
+    def clean_cadence_days(self):
+        days = self.cleaned_data.get("cadence_days")
+        if days is not None and days < 1:
+            raise forms.ValidationError("A cadence is at least one day; leave it empty for on request only.")
+        return days

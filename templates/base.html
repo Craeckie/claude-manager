@@ -21,6 +21,7 @@
         <nav aria-label="Main">
             <a href="{% url 'core:home' %}"{% if here == "core:home" or here == "core:idea_detail" %} aria-current="page"{% endif %}>Ideas</a>
             <a href="{% url 'core:projects' %}"{% if here == "core:projects" or here == "core:project_detail" %} aria-current="page"{% endif %}>Projects</a>
+            <a href="{% url 'core:recurring' %}"{% if here == "core:recurring" or here == "core:recurring_new" or here == "core:recurring_edit" %} aria-current="page"{% endif %}>Recurring</a>
             <a href="{% url 'core:activity' %}"{% if here == "core:activity" %} aria-current="page"{% endif %}>Activity</a>
             <a href="{% url 'redact:index' %}"{% if here == "redact:index" %} aria-current="page"{% endif %}>Redact logs</a>
             <a href="/admin/" class="nav-admin">Admin</a>

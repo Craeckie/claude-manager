@@ -5,8 +5,8 @@ cannot disagree. Everything here is derived from `core.models` / `core.transitio
 `core.forms` rather than retyped, so it can never fall behind them.
 """
 
-from .forms import IdeaEditForm, IdeaForm, ProjectForm
-from .models import APPENDABLE_FIELDS, REVISION_FIELDS, Idea, Project
+from .forms import IdeaEditForm, IdeaForm, ProjectForm, RecurringTaskForm
+from .models import APPENDABLE_FIELDS, REVISION_FIELDS, Idea, Project, RecurringTask
 from .transitions import IDEA_TRANSITIONS, PROJECT_TRANSITIONS
 
 PROJECT_STATUS_VALUES = list(Project.Status.values)
@@ -334,6 +334,10 @@ IDEA_SCHEMA = {
         "review": IDEA_FIELD_SCHEMAS["review"],
         "commits": IDEA_FIELD_SCHEMAS["commits"],
         "needs_verification": IDEA_FIELD_SCHEMAS["needs_verification"],
+        "recurring_id": {
+            "type": ["integer", "null"],
+            "description": "The recurring task this idea is a run of (see get_recurring), or null.",
+        },
         "status": {
             "type": "string",
             "enum": IDEA_STATUS_VALUES,
@@ -382,6 +386,7 @@ IDEA_SCHEMA = {
         "review",
         "commits",
         "needs_verification",
+        "recurring_id",
         "status",
         "status_display",
         "created_at",
@@ -391,5 +396,139 @@ IDEA_SCHEMA = {
         "project_root_path",
         "screenshots",
         "artifacts",
+    ],
+}
+
+
+# ---------------------------------------------------------------------------
+# Recurring tasks (#836)
+# ---------------------------------------------------------------------------
+
+RECURRING_WRITE_FIELDS = tuple(f for f in RecurringTaskForm.Meta.fields if f != "project")
+RECURRING_UPDATE_FIELDS = tuple(RecurringTaskForm.Meta.fields)
+
+RECURRING_FIELD_SCHEMAS = {
+    "project": {
+        "type": ["string", "integer"],
+        "description": "Move the task to this project, given as its id or folder name. Only on an update.",
+    },
+    "title": {"type": "string", "description": _help_text(RecurringTask, "title")},
+    "priority": {
+        "type": "string",
+        "enum": IDEA_PRIORITY_VALUES,
+        "description": _help_text(RecurringTask, "priority"),
+    },
+    "kind": {"type": "string", "enum": IDEA_KIND_VALUES, "description": _help_text(RecurringTask, "kind")},
+    "needs_verification": {
+        "type": "boolean",
+        "description": _help_text(RecurringTask, "needs_verification") + " Defaults to false.",
+    },
+    "review_plan_each_run": {
+        "type": "boolean",
+        "description": _help_text(RecurringTask, "review_plan_each_run") + " Defaults to false.",
+    },
+    "cadence_days": {
+        "type": ["integer", "null"],
+        "minimum": 1,
+        "description": _help_text(RecurringTask, "cadence_days"),
+    },
+    "active": {"type": "boolean", "description": _help_text(RecurringTask, "active") + " Defaults to true."},
+    "goal": {"type": "string", "description": _help_text(RecurringTask, "goal")},
+    "context": {"type": "string", "description": _help_text(RecurringTask, "context")},
+    "procedure": {"type": "string", "description": _help_text(RecurringTask, "procedure")},
+}
+
+
+def _recurring_text_addition(verb):
+    return {
+        "type": "object",
+        "properties": {f: {"type": "string"} for f in ("goal", "context", "procedure")},
+        "additionalProperties": False,
+        "description": (
+            f"{{field: text}} to {verb} the stored goal, context or procedure, joined with a "
+            "blank line. A field cannot be both replaced and given here in one call."
+        ),
+    }
+
+
+RECURRING_UPDATE_OPTION_SCHEMAS = {
+    "append": _recurring_text_addition("add after"),
+    "prepend": _recurring_text_addition("add before"),
+    "if_unmodified_since": {
+        "type": "string",
+        "format": "date-time",
+        "description": (
+            "updated_at from the get_recurring read this write is based on. If the task was "
+            "changed after it, nothing is written. Pass it whenever you replace a non-empty field."
+        ),
+    },
+}
+
+RECURRING_RUN_SCHEMAS = {
+    "notes": {
+        "type": "string",
+        "description": (
+            "What is special about this run, in the user's words (e.g. \"also check the R290 "
+            "model\"). Goes first into the run's notes."
+        ),
+    },
+    "title": {
+        "type": "string",
+        "description": "The run's title. Default: the task's title and today's date.",
+    },
+}
+
+RECURRING_ROW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "id": {"type": "integer"},
+        "label": {"type": "string", "description": "R<id>: how a task is named, unlike an idea's #<id>."},
+        "project_folder": {"type": "string"},
+        "project_name": {"type": "string"},
+        "title": RECURRING_FIELD_SCHEMAS["title"],
+        "cadence_days": RECURRING_FIELD_SCHEMAS["cadence_days"],
+        "active": RECURRING_FIELD_SCHEMAS["active"],
+        "due": {
+            "type": "boolean",
+            "description": "Active, has a cadence, its time has come, and no run is open.",
+        },
+        "next_due_at": {
+            "type": ["string", "null"],
+            "format": "date-time",
+            "description": "When it is due next; null when paused or on request only.",
+        },
+        "last_run_id": {"type": ["integer", "null"], "description": "The newest run's idea id."},
+        "last_run_at": {"type": ["string", "null"], "format": "date-time"},
+        "last_run_status": {"type": ["string", "null"], "enum": [*IDEA_STATUS_VALUES, None]},
+        "open_run_id": {
+            "type": ["integer", "null"],
+            "description": "A run still new, planned or in verify; run_recurring refuses while there is one.",
+        },
+    },
+    "required": [
+        "id", "label", "project_folder", "project_name", "title", "cadence_days", "active", "due",
+        "next_due_at", "last_run_id", "last_run_at", "last_run_status", "open_run_id",
+    ],
+}
+
+RECURRING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        **RECURRING_ROW_SCHEMA["properties"],
+        "project_id": {"type": "integer"},
+        "kind": RECURRING_FIELD_SCHEMAS["kind"],
+        "priority": RECURRING_FIELD_SCHEMAS["priority"],
+        "needs_verification": RECURRING_FIELD_SCHEMAS["needs_verification"],
+        "review_plan_each_run": RECURRING_FIELD_SCHEMAS["review_plan_each_run"],
+        "goal": RECURRING_FIELD_SCHEMAS["goal"],
+        "context": RECURRING_FIELD_SCHEMAS["context"],
+        "procedure": RECURRING_FIELD_SCHEMAS["procedure"],
+        "run_count": {"type": "integer"},
+        "created_at": {"type": "string", "format": "date-time"},
+        "updated_at": {"type": "string", "format": "date-time"},
+    },
+    "required": [
+        *RECURRING_ROW_SCHEMA["required"], "project_id", "kind", "priority", "needs_verification",
+        "review_plan_each_run", "goal", "context", "procedure", "run_count", "created_at", "updated_at",
     ],
 }

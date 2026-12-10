@@ -114,6 +114,24 @@ def _update_idea(arguments):
     return _ack(record, (*IDEA_ACK_KEYS, "updated", "previous_lengths"))
 
 
+RECURRING_ACK_KEYS = ("id", "label", "project_folder", "title", "due", "open_run_id")
+_recurring_fields = schemas.RECURRING_FIELD_SCHEMAS
+RECURRING_ID_ARG = {"type": "integer", "description": "The recurring task's id (the number of R<id>)."}
+
+
+def _update_recurring(arguments):
+    data = {k: v for k, v in arguments.items() if k != "task_id"}
+    record = services.update_recurring(arguments["task_id"], data)
+    return _ack(record, (*RECURRING_ACK_KEYS, "updated", "updated_at"))
+
+
+def _run_recurring(arguments):
+    record = services.run_recurring(
+        arguments["task_id"], notes=arguments.get("notes", ""), title=arguments.get("title", "")
+    )
+    return _ack(record, (*IDEA_CREATE_ACK_KEYS, "recurring_id", "project_root_path"))
+
+
 TOOLS = [
     {
         "name": "list_projects",
@@ -248,6 +266,10 @@ TOOLS = [
                     "type": "boolean",
                     "description": "Return full records instead of compact rows.",
                 },
+                "recurring": {
+                    "type": "integer",
+                    "description": "Only the runs of this recurring task (its id), newest first.",
+                },
             },
             [],
         ),
@@ -259,6 +281,7 @@ TOOLS = [
             commit=a.get("commit"),
             q=a.get("q"),
             full=a.get("full", False),
+            recurring=a.get("recurring"),
         ),
     },
     {
@@ -546,6 +569,115 @@ TOOLS = [
             ["artifact_id"],
         ),
         "handler": lambda a: _ack(services.delete_artifact(a["artifact_id"]), ("id", "artifacts")),
+    },
+    {
+        "name": "list_recurring",
+        "description": (
+            "List recurring tasks: work that comes back again and again (syncing a fork "
+            "with upstream, a release, a price check, bumping deployments, an audit), "
+            "stored once with its procedure. Call this when the user asks to do such work "
+            "again (\"sync X with upstream\", \"do the price check\", \"release Y\") "
+            "before writing a new idea for it, and when they ask which recurring tasks are "
+            "due. A task is named R<id>, never #<id> (that is an idea). Rows carry the "
+            "project, cadence, whether it is due, the last run and any open run; due tasks "
+            "come first. To do one, call run_recurring."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "project": PROJECT_REF_ARG,
+                "q": {
+                    "type": "string",
+                    "description": (
+                        "Words that must all appear in the title, goal, procedure or "
+                        "project folder/name; case-insensitive."
+                    ),
+                },
+                "due_only": {"type": "boolean", "description": "Only the tasks that are due."},
+                "include_paused": {"type": "boolean", "description": "Also list paused (inactive) tasks."},
+                "full": {"type": "boolean", "description": "Full records (goal, context, procedure) instead of rows."},
+            },
+            [],
+        ),
+        "handler": lambda a: services.list_recurring(
+            project=a.get("project"),
+            q=a.get("q"),
+            due_only=a.get("due_only", False),
+            include_paused=a.get("include_paused", False),
+            full=a.get("full", False),
+        ),
+    },
+    {
+        "name": "get_recurring",
+        "description": (
+            "Fetch one recurring task by id: its goal, context, procedure, cadence, last "
+            "run and open run. Read it before changing the procedure with update_recurring."
+        ),
+        "inputSchema": _object_schema({"task_id": RECURRING_ID_ARG}, ["task_id"]),
+        "handler": lambda a: services.get_recurring(a["task_id"]),
+    },
+    {
+        "name": "run_recurring",
+        "description": (
+            "Start a run of a recurring task: creates a normal idea in the task's project "
+            "with the task's goal and context, the last run's report as the baseline (last "
+            "price, last merged tag, ...), the user's notes for this run, and the procedure "
+            "as its plan. The run starts as planned, ready to work, unless the task asks for "
+            "a plan review each run (then it is new: store or adjust the plan and wait for "
+            "the user's OK as for any idea). Then work the returned idea like any other: "
+            "get_idea on it, follow the plan, report, transition_idea to verify. Refused "
+            "while another run of the task is still open; the error names that idea, which "
+            "is the one to work on. Answers with the new idea's id, project_folder, title, "
+            "status, allowed_transitions, recurring_id and project_root_path."
+        ),
+        "inputSchema": _object_schema(
+            {"task_id": RECURRING_ID_ARG, **schemas.RECURRING_RUN_SCHEMAS}, ["task_id"]
+        ),
+        "handler": _run_recurring,
+    },
+    {
+        "name": "create_recurring",
+        "description": (
+            "Store a piece of recurring work once, as a recurring task of a project, so "
+            "later requests only need run_recurring. Use it when the user asks for it, or "
+            "after offering it for work that clearly comes back (a second upstream sync, "
+            "another release, a repeated price check). Write the title without a date or "
+            "version, put the steps (or a pointer to the project's docs for them) in "
+            "procedure, and set cadence_days only if the user wants it done on a schedule. "
+            "Cross-project work goes on the workspace's project-management project. "
+            "Answers with id, label, project_folder, title, due and open_run_id."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "project": PROJECT_REF_ARG,
+                **{f: _recurring_fields[f] for f in schemas.RECURRING_WRITE_FIELDS},
+            },
+            ["project", "title"],
+        ),
+        "handler": lambda a: _ack(
+            services.create_recurring(a["project"], {k: v for k, v in a.items() if k != "project"}),
+            RECURRING_ACK_KEYS,
+        ),
+    },
+    {
+        "name": "update_recurring",
+        "description": (
+            "Edit a recurring task. A given field replaces the stored value; append/prepend "
+            "add to goal, context or procedure. Fix the procedure here whenever a run finds "
+            "it wrong or incomplete, so the next run starts from the corrected steps. "
+            "active=false pauses the task (never due, left out of lists). Pass "
+            "if_unmodified_since=<updated_at from get_recurring> when replacing a non-empty "
+            "field. Answers with id, label, project_folder, title, due, open_run_id, "
+            "`updated` and updated_at."
+        ),
+        "inputSchema": _object_schema(
+            {
+                "task_id": RECURRING_ID_ARG,
+                **{f: _recurring_fields[f] for f in schemas.RECURRING_UPDATE_FIELDS},
+                **schemas.RECURRING_UPDATE_OPTION_SCHEMAS,
+            },
+            ["task_id"],
+        ),
+        "handler": _update_recurring,
     },
     {
         "name": "sync_git_status",

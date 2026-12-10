@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Artifact, Event, FieldRevision, Idea, Project, Screenshot
+from .models import Artifact, Event, FieldRevision, Idea, Project, RecurringTask, Screenshot
 
 
 class IdeaInline(admin.TabularInline):
@@ -39,7 +39,15 @@ class IdeaAdmin(admin.ModelAdmin):
         "report",
         "review",
         "commits",
+        "recurring",
     )
+
+
+@admin.register(RecurringTask)
+class RecurringTaskAdmin(admin.ModelAdmin):
+    list_display = ("title", "project", "cadence_days", "active", "updated_at")
+    list_filter = ("active", "project")
+    search_fields = ("title", "goal", "procedure")
 
 
 @admin.register(Screenshot)

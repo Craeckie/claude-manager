@@ -30,4 +30,8 @@ urlpatterns = [
     path("projects/<int:pk>/transition/", views.project_transition, name="project_transition"),
     path("projects/<int:pk>/edit/", views.project_edit, name="project_edit"),
     path("projects/<int:pk>/card/", views.project_card, name="project_card"),
+    path("recurring/", views.recurring_list, name="recurring"),
+    path("recurring/new/", views.recurring_new, name="recurring_new"),
+    path("recurring/<int:pk>/edit/", views.recurring_edit, name="recurring_edit"),
+    path("recurring/<int:pk>/run/", views.recurring_run, name="recurring_run"),
 ]

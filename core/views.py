@@ -15,7 +15,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 from django.views.static import serve as serve_static
 
 from . import activity, services
-from .forms import IdeaCreateForm, IdeaEditForm, ProjectForm
+from .forms import IdeaCreateForm, IdeaEditForm, ProjectForm, RecurringTaskForm
 from .models import (
     ARTIFACT_SANDBOXED_EXTENSIONS,
     CLOSED_PROJECT_STATUSES,
@@ -25,6 +25,7 @@ from .models import (
     FieldRevision,
     Idea,
     Project,
+    RecurringTask,
     REVISION_FIELDS,
     REVISION_KEEP,
     Screenshot,
@@ -457,6 +458,7 @@ def project_detail(request, ref):
         **_no_match_context(query),
         "no_match": bool(ideas) and not any(idea.matches for idea in ideas),
         "page_title": project.name,
+        "recurring_tasks": _sorted_tasks(project.recurring_tasks.with_runs()),
         "lazy": True,
         **_new_idea_template_context(page),
         **_activity_context(request, project=project),
@@ -790,3 +792,86 @@ def activity_feed(request):
     if _is_htmx(request):
         return render(request, "core/_activity_list.html", context)
     return render(request, "core/activity.html", context)
+
+
+# --------------------------------------------------------------------------- recurring tasks (#836)
+
+
+def _recurring_groups(tasks):
+    """(label, tasks) groups for a list of tasks: due first, then the rest, then paused."""
+    groups = [
+        ("Due", [t for t in tasks if t.is_due]),
+        ("Not due", [t for t in tasks if t.active and not t.is_due]),
+        ("Paused", [t for t in tasks if not t.active]),
+    ]
+    return [(label, members) for label, members in groups if members]
+
+
+def _sorted_tasks(qs):
+    return sorted(qs, key=lambda t: (t.project.name.lower(), t.title.lower(), t.pk))
+
+
+@require_http_methods(["GET"])
+def recurring_list(request):
+    """The Recurring view: every task with its cadence, last run and a Run button."""
+    tasks = _sorted_tasks(RecurringTask.objects.with_runs())
+    context = {
+        "page_title": "Recurring tasks",
+        "groups": _recurring_groups(tasks),
+        "any_tasks": bool(tasks),
+    }
+    return render(request, "core/recurring.html", context)
+
+
+def _recurring_form_page(request, form, task=None, status=200):
+    back = reverse("core:recurring")
+    if task is None and form["project"].value():
+        project = Project.objects.filter(pk=form["project"].value()).first()
+        if project is not None and request.GET.get("from") == "project":
+            back = reverse("core:project_detail", args=[project.folder])
+    context = {"form": form, "task": task, "back_url": back, "page_title": task.title if task else "New recurring task"}
+    return render(request, "core/recurring_form.html", context, status=status)
+
+
+@require_http_methods(["GET", "POST"])
+def recurring_new(request):
+    if request.method == "POST":
+        form = RecurringTaskForm(request.POST)
+        if form.is_valid():
+            task = form.save()
+            return redirect(reverse("core:recurring") + f"#recurring-{task.pk}")
+        return _recurring_form_page(request, form, status=422)
+    initial = {"active": True}
+    folder = request.GET.get("project")
+    if folder:
+        project = Project.objects.filter(folder=folder).first()
+        if project is not None:
+            initial["project"] = project.pk
+    return _recurring_form_page(request, RecurringTaskForm(initial=initial))
+
+
+@require_http_methods(["GET", "POST"])
+def recurring_edit(request, pk):
+    task = get_object_or_404(RecurringTask, pk=pk)
+    if request.method == "POST":
+        form = RecurringTaskForm(request.POST, instance=task)
+        if form.is_valid():
+            form.save()
+            return redirect(reverse("core:recurring") + f"#recurring-{task.pk}")
+        return _recurring_form_page(request, form, task, status=422)
+    return _recurring_form_page(request, RecurringTaskForm(instance=task), task)
+
+
+@require_POST
+def recurring_run(request, pk):
+    """Start a run and go to its idea. A run that is already open is where the user lands
+    instead: the button is only offered without one, so this is a double click or a race."""
+    get_object_or_404(RecurringTask, pk=pk)
+    try:
+        run = services.run_recurring(pk, notes=request.POST.get("notes", ""))
+    except services.Invalid:
+        task = RecurringTask.objects.with_runs().get(pk=pk)
+        if task.open_run is None:
+            raise
+        return redirect("core:idea_detail", task.open_run)
+    return redirect("core:idea_detail", run["id"])

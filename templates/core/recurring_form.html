@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+
+{% block content %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <a href="{% url 'core:recurring' %}">Recurring tasks</a>
+  <span aria-hidden="true">›</span>
+  <span aria-current="page">{% if task %}{{ task.label }} {{ task.title }}{% else %}New{% endif %}</span>
+</nav>
+<form class="edit-form recurring-form" method="post"
+      action="{% if task %}{% url 'core:recurring_edit' task.pk %}{% else %}{% url 'core:recurring_new' %}{% endif %}">
+  {% csrf_token %}
+  {% for field in form %}
+  <div class="form-field{% if field.field.widget.input_type == 'checkbox' %} form-field-check{% endif %}">
+    <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+    {{ field }}
+    {% if field.help_text %}<div class="form-help">{{ field.help_text }}</div>{% endif %}
+    {% if field.errors %}<div class="form-errors">{{ field.errors }}</div>{% endif %}
+  </div>
+  {% endfor %}
+  <div class="idea-actions">
+    <button type="submit" class="transition-btn">Save</button>
+    <a href="{{ back_url }}" class="admin-link">Cancel</a>
+  </div>
+</form>
+{% endblock %}

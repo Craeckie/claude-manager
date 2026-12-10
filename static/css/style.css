@@ -2181,3 +2181,150 @@ li.project-row .project-tags .tag {
 .redact-sync-diff[hidden] {
     display: none;
 }
+
+/* Recurring tasks (#836): /recurring/ and the project page's section. Cards reuse the
+   idea card's border and spacing; the chips reuse the inert .idea-kind treatment. */
+.recurring-intro {
+    opacity: 0.8;
+    font-size: 0.9rem;
+    max-width: 48rem;
+}
+
+.recurring-group > h2,
+.project-recurring h2 {
+    font-size: 1rem;
+    margin: 1.25rem 0 0.5rem;
+}
+
+.recurring-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.recurring-task {
+    border: 1px solid rgba(127, 127, 127, 0.3);
+    border-radius: 6px;
+    padding: 0.6rem 0.75rem;
+}
+
+.recurring-paused {
+    opacity: 0.65;
+}
+
+.recurring-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.recurring-head .idea-actions {
+    margin-left: auto;
+}
+
+.recurring-due-chip,
+.recurring-cadence,
+.recurring-run-chip {
+    display: inline-block;
+    font-size: 0.72rem;
+    padding: 0.05rem 0.4rem;
+    border-radius: 3px;
+    border: 1px solid currentColor;
+}
+
+.recurring-due-chip {
+    color: #b05a00;
+    font-weight: 600;
+}
+
+.recurring-cadence {
+    color: #5a6b7a;
+    border-style: dashed;
+}
+
+.recurring-run-chip {
+    color: #2e7d4f;
+    text-decoration: none;
+}
+
+.recurring-run-chip:hover {
+    text-decoration: underline;
+}
+
+.recurring-runs,
+.recurring-open-run {
+    font-size: 0.85rem;
+    margin: 0.35rem 0 0;
+    opacity: 0.85;
+}
+
+.recurring-goal {
+    font-size: 0.9rem;
+    margin-top: 0.35rem;
+}
+
+.recurring-goal p {
+    margin: 0.2rem 0;
+}
+
+.recurring-procedure {
+    margin-top: 0.35rem;
+    font-size: 0.9rem;
+}
+
+.recurring-procedure summary {
+    cursor: pointer;
+    opacity: 0.8;
+}
+
+.recurring-run-form {
+    display: flex;
+    gap: 0.4rem;
+    margin-top: 0.5rem;
+}
+
+.recurring-run-form input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    padding: 0.3rem 0.5rem;
+    border-radius: 4px;
+    border: 1px solid rgba(127, 127, 127, 0.35);
+    background: rgba(127, 127, 127, 0.06);
+    color: var(--color-fg);
+}
+
+.recurring-form {
+    max-width: 48rem;
+}
+
+.recurring-form select,
+.recurring-form input[type="number"] {
+    padding: 0.3rem 0.4rem;
+}
+
+.form-field-check {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.form-field-check label {
+    order: 2;
+    margin: 0;
+}
+
+.form-field-check .form-help {
+    order: 3;
+    flex-basis: 100%;
+}
+
+.form-help {
+    font-size: 0.75rem;
+    opacity: 0.7;
+    margin-top: 0.15rem;
+}

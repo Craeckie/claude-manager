@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="project-ideas-head">
+  <h1>Recurring tasks</h1>
+  <a class="admin-link add-idea-link" href="{% url 'core:recurring_new' %}">Add recurring task</a>
+</div>
+<p class="recurring-intro">Work that comes back: stored once, started as a new idea with <em>Run</em>, or by telling Claude to do it (e.g. "run R3", "do the price check again"). Each run gets the procedure as its plan and the last run's report as its baseline.</p>
+
+{% if any_tasks %}
+{% for label, tasks in groups %}
+<section class="recurring-group">
+  <h2>{{ label }}</h2>
+  <ul class="recurring-list">
+    {% for task in tasks %}
+    {% include "core/_recurring_task.html" with show_project=True %}
+    {% endfor %}
+  </ul>
+</section>
+{% endfor %}
+{% else %}
+<p class="empty">No recurring tasks yet.</p>
+{% endif %}
+{% endblock %}
+
+{% block extra_scripts %}
+{% include "core/_copy_script.html" %}
+{% endblock %}

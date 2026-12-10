@@ -22,4 +22,7 @@ urlpatterns = [
     path("screenshots/<int:pk>/", api.screenshot_detail, name="screenshot_detail"),
     path("ideas/<int:pk>/artifacts/", api.idea_artifacts, name="idea_artifacts"),
     path("artifacts/<int:pk>/", api.artifact_detail, name="artifact_detail"),
+    path("recurring/", api.recurring_list, name="recurring_list"),
+    path("recurring/<int:pk>/", api.recurring_detail, name="recurring_detail"),
+    path("recurring/<int:pk>/run/", api.recurring_run, name="recurring_run"),
 ]

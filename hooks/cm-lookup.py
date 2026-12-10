@@ -16,6 +16,10 @@ Registered for two events in ~/.claude/settings.json:
                        On every prompt it also names the project (folder, path,
                        tags) the prompt's words point at (#738), so nobody
                        searches the disk for it; each project once per session.
+                       And the recurring tasks (#836) the prompt names by title
+                       or as R<id>, each once per session; a prompt *about*
+                       recurring tasks ("which recurring tasks are due?") gets
+                       the whole list, due ones first. Nothing at SessionStart.
 
 Per-session state (prompt count, injected ids) lives in STATE_DIR, keyed by the
 harness's session_id; SessionStart clears the injected ids, since after a
@@ -43,6 +47,14 @@ API_BASE = os.environ.get("CM_API", "http://localhost:8000/api/ideas/")
 API = API_BASE + "?open=1&full=0"
 # The projects endpoint sits next to the ideas one (.../api/ideas/ -> .../api/projects/).
 PROJECTS_API = API_BASE.rstrip("/").rsplit("/", 1)[0] + "/projects/"
+# Recurring tasks (#836), as compact rows. An older server has no such endpoint: the
+# fetch fails and the recurring part of the hook stays silent.
+RECURRING_API = API_BASE.rstrip("/").rsplit("/", 1)[0] + "/recurring/?full=0"
+MAX_RECURRING_LIST = 15
+# Words that make a prompt a question about the recurring tasks themselves.
+RECURRING_TOPIC_WORDS = {"recurring", "reoccurring", "recurrent", "wiederkehrend", "wiederkehrende",
+                         "wiederkehrenden", "fällig", "fällige", "fälligen"}
+RECURRING_REF_RE = re.compile(r"\bR(\d+)\b")
 STATE_DIR = Path(os.environ.get("CM_LOOKUP_STATE", Path.home() / ".cache" / "cm-lookup"))
 STATE_MAX_AGE_SECONDS = 7 * 24 * 3600
 TIMEOUT = 3
@@ -78,6 +90,11 @@ def fetch_projects():
             }
             for p in json.load(resp)
         ]
+
+
+def fetch_recurring():
+    with urllib.request.urlopen(RECURRING_API, timeout=TIMEOUT) as resp:
+        return json.load(resp)
 
 
 def fetch_idea(idea_id):
@@ -258,7 +275,10 @@ def session_start(ideas, session_id=None):
 
 def prompt_submit(ideas, prompt, session_id=None):
     state = load_state(session_id)
-    text = prompt_context(ideas, prompt, state, fetch_idea, lambda: cached_projects(state))
+    text = prompt_context(
+        ideas, prompt, state, fetch_idea, lambda: cached_projects(state),
+        lambda fresh=False: recurring_source(state, fresh),
+    )
     save_state(session_id, state)
     if text:
         emit("UserPromptSubmit", text)
@@ -274,7 +294,98 @@ def cached_projects(state):
     return state["projects"]
 
 
-def prompt_context(ideas, prompt, state, fetch, get_projects=lambda: []):
+def recurring_source(state, fresh=False):
+    """The recurring task rows: cached for the session for matching titles, fetched
+    fresh when the prompt asks about the tasks themselves (due-ness changes)."""
+    if fresh or "recurring" not in state:
+        try:
+            state["recurring"] = fetch_recurring()
+        except Exception:
+            return state.get("recurring", [])  # not cached: the next prompt tries again
+    return state["recurring"]
+
+
+def recurring_line(task):
+    cadence = f"every {task['cadence_days']} days" if task.get("cadence_days") else "on request"
+    bits = [cadence]
+    if task.get("due"):
+        bits.append("DUE")
+    if task.get("open_run_id"):
+        bits.append(f"open run #{task['open_run_id']}")
+    elif task.get("last_run_id"):
+        when = (task.get("last_run_at") or "")[:10]
+        bits.append(f"last run #{task['last_run_id']} {when} ({task.get('last_run_status')})")
+    else:
+        bits.append("never run")
+    return f"- R{task['id']} [{task['project_folder']}] {task['title']} — {', '.join(bits)}"
+
+
+def recurring_matches(tasks, text):
+    """The tasks a prompt names by title, best first. A hit must include a word of the
+    title (a project word alone only tops it up) and, in a prompt of two or more words,
+    be worth two words; near-ties of the best are kept."""
+    tokens = {w for w in words(text) if w not in STOPWORDS and w not in PROJECT_STOPWORDS and not w.isdigit()}
+    if not tokens:
+        return []
+    scored = []
+    for task in tasks:
+        title = set(words(task.get("title", "")))
+        proj = set(words(f"{task.get('project_folder', '')} {task.get('project_name', '')}"))
+        title_stems, proj_stems = {stem(w) for w in title}, {stem(w) for w in proj}
+        total, title_hits = 0.0, 0.0
+        for tok in tokens:
+            t_hit = token_hit(tok, title, title_stems)
+            total += max(t_hit, token_hit(tok, proj, proj_stems))
+            title_hits += t_hit
+        if title_hits >= 1 and total >= min(2, len(tokens)):
+            scored.append((total, task))
+    if not scored:
+        return []
+    scored.sort(key=lambda t: (-t[0], t[1]["id"]))
+    best = scored[0][0]
+    return [t for s, t in scored if s >= best - 0.5][:MAX_MATCHES]
+
+
+def recurring_context(text, state, get_recurring, explicit_idea=False):
+    """Lines about recurring tasks for one prompt, or []. Never raises."""
+    try:
+        if set(words(text)) & RECURRING_TOPIC_WORDS:
+            tasks = get_recurring(fresh=True)
+            if not tasks:
+                return []
+            listed = tasks[:MAX_RECURRING_LIST]
+            out = [
+                f"claude-manager: {len(tasks)} recurring task(s), due first (get_recurring / list_recurring "
+                "for details). To do one: run_recurring(task_id), then work on the idea it returns. "
+                "Don't write a new idea for recurring work."
+            ]
+            out.extend(recurring_line(t) for t in listed)
+            if len(tasks) > len(listed):
+                out.append(f"- … {len(tasks) - len(listed)} more: list_recurring")
+            return out
+        tasks = get_recurring()
+        if not tasks:
+            return []
+        seen = set(state.get("injected_recurring", []))
+        by_id = {t["id"]: t for t in tasks}
+        named = [by_id[int(m)] for m in RECURRING_REF_RE.findall(text) if int(m) in by_id]
+        hits = named or ([] if explicit_idea else recurring_matches(tasks, text))
+        hits = [t for t in {t["id"]: t for t in hits}.values() if t["id"] not in seen]
+        if not hits:
+            return []
+        state["injected_recurring"] = sorted(seen | {t["id"] for t in hits})
+        out = [
+            "claude-manager: recurring task match. If the message asks to do one of these, start a run "
+            "with run_recurring(task_id) and work on the idea it returns (if a run is already open, "
+            "run_recurring refuses and names it: work on that idea); if none fits, ignore this."
+        ]
+        out.extend(recurring_line(t) for t in hits)
+        return out
+    except Exception:  # the hook must never block a prompt
+        return []
+
+
+def prompt_context(ideas, prompt, state, fetch, get_projects=lambda: [], get_recurring=lambda fresh=False: []):
     """The text to inject for one prompt, or None. Updates `state` in place:
     counts the prompt and records every id (and project) it injects."""
     stripped = prompt.strip()
@@ -345,6 +456,7 @@ def prompt_context(ideas, prompt, state, fetch, get_projects=lambda: []):
                 "for a project (list_projects(q=...) finds others):"
             )
             out.extend(project_line(p) for p in hits)
+    out.extend(recurring_context(stripped, state, get_recurring, explicit_idea=bool(ids)))
     return "\n".join(out) or None
 
 
@@ -482,6 +594,48 @@ def selftest():
     out = prompt_context(open_ideas, "the heating thing", {"prompts": 3, "injected": []}, fake_fetch,
                          lambda: (_ for _ in ()).throw(RuntimeError("down")))
     check(out is None, f"a failing project source must degrade to nothing, got {out!r}")
+
+    # #836: recurring tasks, matched by title or R<id>; listed when the prompt is about them.
+    def task(tid, title, folder, **extra):
+        return {"id": tid, "title": title, "project_folder": folder, "project_name": folder,
+                "cadence_days": None, "due": False, "last_run_id": None, "last_run_at": None,
+                "last_run_status": None, "open_run_id": None, **extra}
+
+    tasks = [
+        task(1, "Sync with upstream", "notes-fork"),
+        task(2, "Release", "parcel-watch"),
+        task(3, "Release", "beatbox"),
+        task(4, "Price check for the heat pump", "shopping", cadence_days=7, due=True),
+    ]
+
+    def rm(text):
+        return [t["id"] for t in recurring_matches(tasks, text)]
+
+    check(rm("sync notes-fork with upstream") == [1], f"title + project: {rm('sync notes-fork with upstream')}")
+    check(rm("release beatbox") == [3], f"release + project picks one: {rm('release beatbox')}")
+    check(rm("do the heat pump price check again") == [4], f"title words: {rm('do the heat pump price check again')}")
+    check(rm("beatbox crashes on start") == [], "a project word alone is not a task match")
+    check(rm("please check the logs") == [], "one generic title word in a longer prompt must not match")
+
+    def rc(text, state=None, source=lambda fresh=False: tasks):
+        return recurring_context(text, state if state is not None else {}, source)
+
+    out = rc("run R2 please")
+    check(len(out) == 2 and out[1].startswith("- R2 [parcel-watch]"), f"R<id> reference, got {out!r}")
+    check(rc("the R290 model") == [], "an R<number> that is no task id is ignored")
+    st = {}
+    check(rc("release beatbox", st) and rc("release beatbox again", st) == [], "a task is injected once per session")
+    out = rc("which recurring tasks are due?")
+    check(len(out) == 5 and "run_recurring" in out[0] and "- R4 [shopping]" in out[4] and "DUE" in out[4],
+          f"a prompt about recurring tasks lists them all, got {out!r}")
+    check(rc("which recurring tasks are due?", source=lambda fresh=False: (_ for _ in ()).throw(OSError())) == [],
+          "a failing source degrades to nothing")
+    out = prompt_context(open_ideas, "#244 release beatbox", {"prompts": 3, "injected": []}, fake_fetch,
+                         lambda: [], lambda fresh=False: tasks)
+    check(out and "R3" not in out, f"an explicit #id skips the recurring title match, got {out!r}")
+    out = prompt_context(open_ideas, "release beatbox", {"prompts": 3, "injected": []}, fake_fetch,
+                         lambda: [], lambda fresh=False: tasks)
+    check(out and "- R3 [beatbox] Release" in out and "run_recurring" in out, f"prompt_context wiring, got {out!r}")
 
     if failures:
         for f in failures:

@@ -1,0 +1,47 @@
+{% comment %}
+  One recurring task (#836), on /recurring/ and on its project's page. Plain forms and
+  links only: the Run button posts and lands on the new run's idea page.
+{% endcomment %}
+<li class="recurring-task{% if not task.active %} recurring-paused{% endif %}" id="recurring-{{ task.pk }}">
+  <div class="recurring-head">
+    <button class="copy-btn idea-number" type="button" data-copy-text="{{ task.label }}"
+            title="Copy the task's id; tell Claude &quot;run {{ task.label }}&quot;">{{ task.label }}</button>
+    <strong class="recurring-title">{{ task.title }}</strong>
+    {% if show_project %}
+    <a class="idea-project" href="{% url 'core:project_detail' task.project.folder %}">{{ task.project.name }}</a>
+    {% endif %}
+    {% if task.is_due %}<span class="recurring-due-chip">due</span>{% endif %}
+    {% if not task.active %}<span class="recurring-cadence">paused</span>{% endif %}
+    <span class="recurring-cadence">{% if task.cadence_days %}every {{ task.cadence_days }} day{{ task.cadence_days|pluralize }}{% else %}on request{% endif %}</span>
+    <div class="idea-actions">
+      <a class="admin-link" href="{% url 'core:recurring_edit' task.pk %}">Edit</a>
+      <a class="admin-link" href="{% url 'admin:core_recurringtask_change' task.pk %}">Admin</a>
+    </div>
+  </div>
+  <p class="recurring-runs">
+    {% if task.last_run %}
+    Last run <a href="{% url 'core:idea_detail' task.last_run %}">#{{ task.last_run }}</a>,
+    {{ task.last_run_at|date:"Y-m-d" }}, {{ task.last_run_label|lower }}{% if task.run_count > 1 %} · {{ task.run_count }} runs{% endif %}
+    {% else %}
+    Never run
+    {% endif %}
+    {% if task.next_due_at and not task.is_due and not task.open_run %} · next due {{ task.next_due_at|date:"Y-m-d" }}{% endif %}
+  </p>
+  {% if task.goal_html %}<div class="recurring-goal">{{ task.goal_html }}</div>{% endif %}
+  {% if task.procedure_html %}
+  <details class="recurring-procedure">
+    <summary>Procedure</summary>
+    <div class="idea-plan-view">{{ task.procedure_html }}</div>
+  </details>
+  {% endif %}
+  {% if task.open_run %}
+  <p class="recurring-open-run">Running: <a href="{% url 'core:idea_detail' task.open_run %}">#{{ task.open_run }}</a></p>
+  {% else %}
+  <form class="recurring-run-form" method="post" action="{% url 'core:recurring_run' task.pk %}">
+    {% csrf_token %}
+    <label class="visually-hidden" for="run-notes-{{ task.pk }}">Notes for this run</label>
+    <input type="text" id="run-notes-{{ task.pk }}" name="notes" placeholder="Notes for this run (optional)" autocomplete="off">
+    <button type="submit" class="transition-btn">Run</button>
+  </form>
+  {% endif %}
+</li>

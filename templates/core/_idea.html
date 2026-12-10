@@ -31,6 +31,9 @@
   {% if idea.kind != "other" %}
   <span class="idea-kind idea-kind-{{ idea.kind }}">{{ idea.get_kind_display }}</span>
   {% endif %}
+  {% if idea.recurring_id %}
+  <a class="recurring-run-chip" href="{% url 'core:recurring' %}#recurring-{{ idea.recurring_id }}" title="A run of recurring task R{{ idea.recurring_id }}">run of R{{ idea.recurring_id }}</a>
+  {% endif %}
   {% if idea.needs_verification %}{% if idea.status == "new" or idea.status == "planned" %}
   <span class="idea-verify-chip" title="Finishing this idea moves it to Verify, not straight to Implemented">needs verification</span>
   {% endif %}{% endif %}

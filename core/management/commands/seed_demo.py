@@ -18,7 +18,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from core.management.local_only import refuse_outside_local_dev
-from core.models import Artifact, Event, Idea, Project, Screenshot
+from core.models import Artifact, Event, Idea, Project, RecurringTask, Screenshot
 
 # ---------------------------------------------------------------------------
 # Fake screenshots
@@ -305,6 +305,43 @@ DEMO_DATA = [
 
 DEMO_FOLDERS = [entry["project"]["folder"] for entry in DEMO_DATA]
 
+# Recurring tasks (#836): one due with a finished run behind it, one on request, one
+# paused. `last_run` is (days ago, status, report) for a run made straight on the model.
+DEMO_RECURRING = [
+    {
+        "folder": "demo-weather",
+        "title": "Sync with upstream",
+        "kind": "other",
+        "cadence_days": 30,
+        "goal": "The app is on the newest upstream release, with every local change still working.",
+        "context": "Upstream is example/forecast-app; local changes live in their own files.",
+        "procedure": (
+            "1. `git fetch upstream --tags` and pick the newest stable tag.\n"
+            "2. Merge it; resolve conflicts in favour of upstream, then re-apply local hooks.\n"
+            "3. Run the unit tests and a release build.\n"
+            "4. Bump the version above the last shipped one and push."
+        ),
+        "last_run": (40, "implemented", "- Merged v2.4.1; one conflict in the settings screen.\n- Build green."),
+    },
+    {
+        "folder": "demo-weather",
+        "title": "Release",
+        "kind": "feature",
+        "review_plan_each_run": True,
+        "goal": "A new release is out with notes that say what changed for the user.",
+        "procedure": "1. Write the release notes.\n2. Bump the version and push; CI builds and publishes.",
+    },
+    {
+        "folder": "demo-recipes",
+        "title": "Price check for the stand mixer",
+        "kind": "question",
+        "cadence_days": 7,
+        "active": False,
+        "goal": "Know whether the mixer is at a good price now, landed, with shipping.",
+        "procedure": "Check the three shops from the last run and compare with its prices.",
+    },
+]
+
 
 class Command(BaseCommand):
     help = (
@@ -412,6 +449,20 @@ class Command(BaseCommand):
                         file=ContentFile(encoded, name=filename),
                     )
                     files += 1
+        for spec in DEMO_RECURRING:
+            spec = dict(spec)
+            project = Project.objects.get(folder=spec.pop("folder"))
+            last_run = spec.pop("last_run", None)
+            task = RecurringTask.objects.create(project=project, **spec)
+            if last_run:
+                days, status, report = last_run
+                run = Idea.objects.create(
+                    project=project, recurring=task, title=f"{task.title} — first run", kind=task.kind,
+                    goal=task.goal, plan=task.procedure, report=report, status=status,
+                )
+                # created_at is auto_now_add, so the age is set after the insert.
+                Idea.objects.filter(pk=run.pk).update(created_at=timezone.now() - timedelta(days=days))
+                ideas += 1
         return len(DEMO_DATA), ideas, shots, files
 
     def _create_events(self):

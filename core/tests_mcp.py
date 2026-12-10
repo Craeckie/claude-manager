@@ -25,6 +25,11 @@ TEN_TOOL_NAMES = {
     "read_artifact",
     "delete_artifact",
     "sync_git_status",
+    "list_recurring",
+    "get_recurring",
+    "run_recurring",
+    "create_recurring",
+    "update_recurring",
 }
 
 
@@ -105,7 +110,7 @@ class ToolsListTests(MCPTestCase):
         tools = response.json()["result"]["tools"]
         names = {t["name"] for t in tools}
         self.assertEqual(names, TEN_TOOL_NAMES)
-        self.assertEqual(len(tools), 15)
+        self.assertEqual(len(tools), 20)
 
     def test_every_tool_has_description_and_valid_input_schema(self):
         response = self.post(rpc("tools/list"))

@@ -7,7 +7,9 @@ import markdown
 import nh3
 from django.conf import settings
 from django.db import models
-from django.db.models import Case, Exists, IntegerField, Max, OuterRef, When
+from datetime import timedelta
+
+from django.db.models import Case, Count, Exists, IntegerField, Max, OuterRef, Subquery, When
 from django.db.models.functions import Coalesce, Greatest
 from django.urls import reverse
 from django.utils import timezone
@@ -472,6 +474,15 @@ class Idea(models.Model):
         ),
     )
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.NEW)
+    # Set once, by services.run_recurring: the recurring task this idea is a run of (#836).
+    recurring = models.ForeignKey(
+        "RecurringTask",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="runs",
+        help_text="The recurring task this idea is a run of, if any.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -673,6 +684,166 @@ class Artifact(models.Model):
     def is_text(self):
         name = self.filename.lower()
         return any(name.endswith(ext) for ext in ARTIFACT_TEXT_EXTENSIONS)
+
+
+class RecurringTaskQuerySet(models.QuerySet):
+    def with_runs(self):
+        """Annotate each task with its newest run, its open run and its run count.
+
+        Everything the list, the card and the due check show comes from these, so a
+        whole list costs one query.
+        """
+        runs = Idea.objects.filter(recurring=OuterRef("pk")).order_by("-created_at", "-pk")
+        open_runs = runs.filter(status__in=OPEN_IDEA_STATUSES)
+        counted = (
+            Idea.objects.filter(recurring=OuterRef("pk"))
+            .order_by()
+            .values("recurring")
+            .annotate(n=Count("pk"))
+            .values("n")
+        )
+        return self.select_related("project").annotate(
+            last_run_id=Subquery(runs.values("pk")[:1]),
+            last_run_at=Subquery(runs.values("created_at")[:1]),
+            last_run_status=Subquery(runs.values("status")[:1]),
+            open_run_id=Subquery(open_runs.values("pk")[:1]),
+            open_run_status=Subquery(open_runs.values("status")[:1]),
+            run_count=Coalesce(Subquery(counted), 0),
+        )
+
+
+class RecurringTask(models.Model):
+    """Work that comes back again and again, stored once (#836).
+
+    A run is an ordinary Idea made from it by services.run_recurring, linked back through
+    Idea.recurring. Nothing about the runs is stored here: the last run, the open run and
+    whether the task is due all come from the linked ideas (RecurringTaskQuerySet.with_runs).
+    """
+
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="recurring_tasks")
+    title = models.CharField(
+        max_length=200,
+        help_text=(
+            "What the task is, without a date or version (e.g. \"Sync with upstream\"); "
+            "a run's title adds the date."
+        ),
+    )
+    priority = models.CharField(
+        max_length=10,
+        choices=Idea.Priority.choices,
+        default=Idea.Priority.MEDIUM,
+        help_text="The priority each run gets.",
+    )
+    kind = models.CharField(
+        max_length=20,
+        choices=Idea.Kind.choices,
+        default=Idea.Kind.OTHER,
+        blank=True,
+        help_text="The type each run gets.",
+    )
+    needs_verification = models.BooleanField(
+        default=False, help_text="Whether each finished run waits in verify for the user to check it."
+    )
+    review_plan_each_run = models.BooleanField(
+        default=False,
+        help_text=(
+            "Start each run as new, so its plan is reviewed before work starts (releases and "
+            "other public steps). Off: a run with a procedure starts as planned."
+        ),
+    )
+    goal = models.TextField(blank=True, help_text="The outcome each run is after.")
+    context = models.TextField(blank=True, help_text="Background each run needs.")
+    procedure = models.TextField(
+        blank=True,
+        help_text=(
+            "The steps, in Markdown, or a pointer to where the project documents them. "
+            "Becomes each run's plan."
+        ),
+    )
+    cadence_days = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Due again this many days after the last run started; empty means on request only.",
+    )
+    active = models.BooleanField(
+        default=True, help_text="Paused tasks are never due and are left out of lists by default."
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = RecurringTaskQuerySet.as_manager()
+
+    class Meta:
+        ordering = ("title", "pk")
+
+    def __str__(self):
+        return f"R{self.pk} {self.title}"
+
+    def save(self, *args, **kwargs):
+        if not self.kind:
+            self.kind = Idea.Kind.OTHER
+        return super().save(*args, **kwargs)
+
+    @property
+    def label(self):
+        """How a task is named next to idea ids: "R3", never "#3", which is an idea."""
+        return f"R{self.pk}"
+
+    def _runs(self):
+        return Idea.objects.filter(recurring=self).order_by("-created_at", "-pk")
+
+    def _run_info(self, name):
+        # Annotated by with_runs(); a task loaded without it falls back to a query.
+        if name in self.__dict__:
+            return self.__dict__[name]
+        last = self._runs().first()
+        open_run = self._runs().filter(status__in=OPEN_IDEA_STATUSES).first()
+        info = {
+            "last_run_id": last.pk if last else None,
+            "last_run_at": last.created_at if last else None,
+            "last_run_status": last.status if last else None,
+            "open_run_id": open_run.pk if open_run else None,
+            "open_run_status": open_run.status if open_run else None,
+            "run_count": self._runs().count(),
+        }
+        self.__dict__.update(info)
+        return info[name]
+
+    @property
+    def next_due_at(self):
+        """When the task is due next, or None if it never is (paused or on request)."""
+        if not self.active or self.cadence_days is None:
+            return None
+        last = self._run_info("last_run_at")
+        if last is None:
+            return self.created_at
+        return last + timedelta(days=self.cadence_days)
+
+    @property
+    def is_due(self):
+        """Due and not already being run: an open run means the work is underway."""
+        due = self.next_due_at
+        return due is not None and due <= timezone.now() and self._run_info("open_run_id") is None
+
+    @property
+    def last_run_label(self):
+        return Idea.Status(self._run_info("last_run_status")).label if self._run_info("last_run_status") else ""
+
+    @property
+    def open_run(self):
+        return self._run_info("open_run_id")
+
+    @property
+    def last_run(self):
+        return self._run_info("last_run_id")
+
+    @cached_property
+    def goal_html(self):
+        return _render_markdown(self.goal) if self.goal.strip() else ""
+
+    @cached_property
+    def procedure_html(self):
+        return _render_markdown(self.procedure, loose=True) if self.procedure.strip() else ""
 
 
 def idea_detail_url(pk):
