@@ -734,12 +734,13 @@ class Redactor:
             return raw  # not an address: a timestamp, a version, a ratio
         if text in KEEP_EXACT or any(addr in net for net in KEEP_NETS):
             return raw
-        if self.keep_private and any(addr in net for net in PRIVATE_NETS):
-            return raw
+        # Before the private check: fd7a:115c:a1e0::/48 lies inside fc00::/7.
         if any(addr in net for net in TAILSCALE_NETS):
             if self.keep_tailscale_ips:
                 return raw
             return self.token("tsip", text) + zone
+        if self.keep_private and any(addr in net for net in PRIVATE_NETS):
+            return raw
         kind = "ip6" if addr.version == 6 else "ip4"
         if any(addr in net for net in PRIVATE_NETS):
             kind = "lan" + str(addr.version)

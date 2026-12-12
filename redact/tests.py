@@ -1656,12 +1656,10 @@ class VpnTests(_ScrubMixin, TestCase):
 
     def test_tailnet_and_tailscale_ips_can_still_be_redacted(self):
         # The opt-in flags must still exercise the underlying mechanism.
-        # fd7a:115c:a1e0::/48 also falls inside fc00::/7 (ULA/PRIVATE_NETS),
-        # which is checked first in _ip(), so keep_private must be turned off
-        # too or the private check would keep it regardless of this flag.
+        # fd7a:115c:a1e0::/48 also falls inside fc00::/7 (ULA), so the CGNAT
+        # flag must win over keep_private, which stays at its default here.
         red = Redactor(
             salt=b"\x01" * 32,
-            keep_private=False,
             keep_tailscale_ips=False,
             keep_tailnet_domains=False,
         )
@@ -1673,6 +1671,11 @@ class VpnTests(_ScrubMixin, TestCase):
             ["v6 compressed fd7a:115c:a1e0::a401:333a seen"], red
         ))
         self.assertNotIn("fd7a:115c:a1e0::a401:333a", out2)
+        self.assertIn("[TSIP-", out2)
+        # Other ULA and private addresses stay readable under keep_private.
+        out3 = "".join(redact_stream(["lan fd12:3456::1 and 10.1.2.3 seen"], red))
+        self.assertIn("fd12:3456::1", out3)
+        self.assertIn("10.1.2.3", out3)
 
     def test_multilabel_tailnet_fqdn_survives_by_default(self):
         red = Redactor(salt=b"\x01" * 32)
