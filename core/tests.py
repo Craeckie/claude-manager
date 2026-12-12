@@ -104,15 +104,15 @@ class IdeaOrderingTests(TestCase):
         self.assertEqual(titles, ["Newer", "Older"])
 
     def test_status_does_not_group_the_ideas(self):
-        # Recency is the only key: a planned idea written before a new one still
-        # sorts behind it, and closed ideas are not pushed to the end either.
+        # Among open ideas recency is the only key: a planned idea written before a
+        # new one still sorts behind it. Closed ideas follow every open one, newest first.
         Idea.objects.create(project=self.project, title="Planned", status=Idea.Status.PLANNED)
         Idea.objects.create(project=self.project, title="Abandoned", status=Idea.Status.ABANDONED)
         Idea.objects.create(project=self.project, title="New", status=Idea.Status.NEW)
         Idea.objects.create(project=self.project, title="Implemented", status=Idea.Status.IMPLEMENTED)
 
         titles = list(Idea.objects.values_list("title", flat=True))
-        self.assertEqual(titles, ["Implemented", "New", "Abandoned", "Planned"])
+        self.assertEqual(titles, ["New", "Planned", "Implemented", "Abandoned"])
 
     def test_touching_an_idea_moves_it_to_the_top(self):
         older = Idea.objects.create(project=self.project, title="Older", status=Idea.Status.NEW)

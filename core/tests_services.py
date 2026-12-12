@@ -845,3 +845,16 @@ class IdeaPriorityTests(TestCase):
         order = [i["id"] for i in services.list_ideas(project="musicbox")]
         self.assertEqual(order[0], high["id"])
         self.assertEqual(order[-1], low["id"])
+
+    def test_closed_ideas_sort_by_recency_after_open_ones(self):
+        open_low = services.create_idea("musicbox", {"title": "open low", "priority": "low"})
+        closed_high = services.create_idea("musicbox", {"title": "closed high", "priority": "high"})
+        closed_low = services.create_idea("musicbox", {"title": "closed low", "priority": "low"})
+        services.transition_idea(closed_high["id"], "abandoned")
+        services.transition_idea(closed_low["id"], "abandoned")
+        order = [i["id"] for i in services.list_ideas(project="musicbox")]
+        # Closed ideas ignore priority: newest first, all after the open ones.
+        self.assertEqual(order, [open_low["id"], closed_low["id"], closed_high["id"]])
+        services.update_idea(closed_high["id"], {"notes": "touched"})
+        order = [i["id"] for i in services.list_ideas(project="musicbox")]
+        self.assertEqual(order, [open_low["id"], closed_high["id"], closed_low["id"]])

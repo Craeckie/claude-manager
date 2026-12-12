@@ -251,10 +251,12 @@ class ProjectManager(models.Manager):
 
 class IdeaManager(models.Manager):
     def get_queryset(self):
-        # Priority first (high, medium, low), then recency with no status grouping: an
-        # idea that was just written or just moved is the one being worked on, whatever
-        # its status.
+        # Priority first (high, medium, low), then recency with no status grouping among
+        # open ideas: an idea that was just written or just moved is the one being worked
+        # on, whatever its status. Closed ideas share one rank after every open one, so
+        # they sort by date alone -- their priority no longer means anything.
         rank = Case(
+            When(status__in=[Idea.Status.IMPLEMENTED, Idea.Status.ABANDONED], then=3),
             When(priority="high", then=0),
             When(priority="low", then=2),
             default=1,
