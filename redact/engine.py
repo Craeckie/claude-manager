@@ -70,6 +70,11 @@ _CERTCN_RE = re.compile(_RULE["certcn"])          # value may be a placeholder
 _OVPNPEER_RE = re.compile(_RULE["ovpnpeer"])
 _ZTID_RE = re.compile(_RULE["ztid"])
 _SSHUSER_RE = re.compile(_RULE["sshuser"])
+# Media links/ids and share/session paths (idea #870). Their placeholders hold
+# no host and no character an id can start with, so every hit is a survivor.
+_MEDIALINK_RE = re.compile(_RULE["medialink"])
+_MEDIAID_RE = re.compile(_RULE["mediaid"])
+_SESSIONPATH_RE = re.compile(_RULE["sessionpath"])
 # The redactor's dispname rule needs a raw email after the name; in the
 # output that email is "<[USER-…]@[DOMAIN-…]>" (or still raw, if missed).
 _DISPNAME_RE = re.compile(
@@ -255,6 +260,10 @@ def _leak_check_entry(line: str) -> Counter:
         # A scrubbed Matrix id ("for user @[USER-...]") leaves just its "@".
         if m.group().strip("@.-_"):
             hits["sshuser"] += 1
+
+    hits["medialink"] += len(_MEDIALINK_RE.findall(line))
+    hits["mediaid"] += sum(1 for _ in _MEDIAID_RE.finditer(line))
+    hits["sessionpath"] += sum(1 for _ in _SESSIONPATH_RE.finditer(line))
 
     marker = SQL_MARKER.search(line)
     if marker:

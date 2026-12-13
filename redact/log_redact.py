@@ -16,6 +16,9 @@ What is always redacted, whatever produced the log:
     `<user>/<ip>:<port>` peers;
   * network locators: public IPv4/IPv6 addresses, MAC addresses, Wi-Fi SSIDs,
     and every URL (DNS-over-HTTPS providers keep only their host);
+  * what was watched or opened: video/music/streaming links without a
+    scheme and labelled media ids (`videoId`, `list=PL…`, `spotify:track:`),
+    and the id in a share, invite, session or archive path (`/s/<id>`);
   * VPN identity: WireGuard and Tailscale/Headscale keys, Tailscale auth
     keys, stable node ids and logins, ZeroTier node and network ids, log ids;
   * Zulip specifics: the realm in requesters, push tokens, upload and
@@ -102,6 +105,13 @@ EMAIL = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 DISPNAME_BODY = (r'(?:"(?P<dnameq>[^"\n]{1,128})"'
                  r"|(?P<dnameu>[^\s'\"<>\[\](),:][^'\"<>\[\](),:\n]{0,127}?)) ")
 
+# Video, music and streaming hosts whose links say what was watched or heard;
+# a host matches exactly or as a subdomain (m., music., www., open., player.).
+MEDIA_HOSTS = (
+    "youtube.com", "youtube-nocookie.com", "youtu.be", "vimeo.com", "dailymotion.com",
+    "dai.ly", "twitch.tv", "soundcloud.com", "spotify.com",
+)
+
 RULES: list[tuple[str, str]] = [
     # Auth material — redact unconditionally, these are live credentials.
     ("oauth", r"(?i)\b(?:client_secret|access_token|id_token|bearer|api_key)[=:\s\"']+[A-Za-z0-9._~+/-]{16,}={0,2}"),
@@ -128,7 +138,7 @@ RULES: list[tuple[str, str]] = [
     # The key may carry a prefix (registration_shared_secret, SMTP_PASSWORD):
     # no \b there, since "_" is a word character.
     ("password", r"(?i)(?<![A-Za-z0-9])(?P<pwkeep>(?:password|passwd|pwd|secret|auth_token|refresh_token"
-                 r"|private_token|secret_key|access_key)\\?[\"']?\s*[=:]\s*\\?[\"']?)"
+                 r"|resume_token|private_token|secret_key|access_key)\\?[\"']?\s*[=:]\s*\\?[\"']?)"
                  r"(?P<pwval>[^\s\"'\\&,;\[\]{}()<>]{4,})"),
 
     # Zulip (idea #488). The realm (organisation subdomain) in a requester
@@ -173,6 +183,28 @@ RULES: list[tuple[str, str]] = [
     # still stops at the next one, which is always the surrounding text's
     # (a log line wrapping the URL in "[...]", or a JSON/array bracket).
     ("url", r"https?://(?:\[[0-9A-Fa-f:]+\])?[^\s\"'\]\)>]*"),
+    # A video/music/streaming link without a scheme (a player's logcat, a
+    # share intent, a JSON dump): host from MEDIA_HOSTS, exactly or as a
+    # subdomain, plus a path. One token for the whole link; with a scheme the
+    # url rule above has it first.
+    ("medialink", r"(?i)(?<![\w.-])(?:[a-z0-9-]+\.)*(?:" + "|".join(re.escape(h) for h in MEDIA_HOSTS)
+                  + r")[/?][^\s\"'\]\)>]+"),
+    # A media id behind a label: JSON / key=value video, playlist, channel and
+    # browse ids, a playlist's list= value, a Spotify URI. The label stays.
+    ("mediaid", r"(?i)(?<![A-Za-z0-9])(?P<mikeep>(?:video|playlist|channel|browse)_?id\\?[\"']?\s*[=:]\s*\\?[\"']?)"
+                r"(?P<mival>[A-Za-z0-9_-]{6,})"
+                r"|(?<![\w-])(?P<mlkeep>list=)(?P<mlval>(?:PL|UU|LL|RD|OL|FL)[A-Za-z0-9_-]{10,})"
+                r"|(?<![\w-])(?P<mskeep>spotify:(?:track|album|playlist|episode|artist|show):)"
+                r"(?P<msval>[A-Za-z0-9]{16,})"),
+    # Share and session links whose id alone opens the thing: short share and
+    # invite links (Nextcloud's /s/, /index.php/s/), session viewers and their
+    # APIs, lecture/meeting archives. Also path-only, as an access log prints
+    # it. The route stays; the id (8+ characters, at least one digit or capital,
+    # so /share/settings stays) becomes one token whatever the route.
+    ("sessionpath", r"(?P<spkeep>/(?:s|share|invite|ws/view|sessions|present|archivesession|archive"
+                    r"|archivemedia|archive_messages)/)"
+                    r"(?P<spval>(?=[A-Za-z0-9_=+%-]*[0-9A-Z])(?:[A-Za-z0-9_=+-]|%[0-9A-Fa-f]{2}){8,})"
+                    r"(?![A-Za-z0-9_=+%-])"),
 
     # Bare stable node ID, as printed in "metrics: exit_node=..." and
     # "stableid=\"...\"" (the "nodeid:" rule below only catches the
@@ -269,6 +301,9 @@ GROUP_KIND = {
     "pwkeep": "password", "pwval": "password",
     "mxsig": "mxid", "mxlocal": "mxid", "mxsep": "mxid", "mxserver": "mxid", "mxport": "mxid",
     "cnval": "certcn", "ovval": "ovpnpeer",
+    "mikeep": "mediaid", "mival": "mediaid", "mlkeep": "mediaid", "mlval": "mediaid",
+    "mskeep": "mediaid", "msval": "mediaid",
+    "spkeep": "sessionpath", "spval": "sessionpath",
 }
 # A password= value that is a flag or a mask, not a secret.
 PASSWORD_KEEP = {"true", "false", "null", "none", "hidden", "(hidden)", "redacted", "****", "*****"}
@@ -300,6 +335,13 @@ RULE_GATES: dict[str, tuple[frozenset[str], tuple]] = {
     "ovpnpeer": (frozenset({"ovpnpeer"}), (re.compile(r"/(?:\d{1,3}\.){3}\d{1,3}:\d"),)),
     "sshuser": (frozenset({"sshuser"}), ("accepted ", "failed p", "invalid user ", "for user ")),
     "ztid": (frozenset({"ztid"}), ("200 ", "join ", "leave ", "nwid", '"address"', "zt")),
+    "medialink": (frozenset({"medialink"}), ("youtu", "vimeo", "dailymotion", "dai.ly", "twitch",
+                                             "soundcloud", "spotify")),
+    "mediaid": (frozenset({"mediaid"}), ("videoid", "video_id", "playlistid", "playlist_id",
+                                         "channelid", "channel_id", "browseid", "browse_id",
+                                         "list=", "spotify:")),
+    "sessionpath": (frozenset({"sessionpath"}), ("/s/", "/share/", "/invite/", "/ws/view/",
+                                                 "/sessions/", "/archive", "/present/")),
 }
 GATED_RULES = frozenset().union(*(rules for rules, _ in RULE_GATES.values()))
 # Most lines open no gate at all; one scan for any trigger settles that.
@@ -851,6 +893,17 @@ class Redactor:
 
         if kind == "uploadpath":
             return m.group("upkeep") + self.token("upload", m.group("upval"))
+
+        if kind == "medialink":
+            return self.token("media", raw)
+
+        if kind == "mediaid":
+            keep, val = next((k, v) for k, v in (("mikeep", "mival"), ("mlkeep", "mlval"),
+                                                 ("mskeep", "msval")) if m.group(v))
+            return m.group(keep) + self.token("media", m.group(val))
+
+        if kind == "sessionpath":
+            return m.group("spkeep") + self.token("session", m.group("spval"))
 
         if kind == "cappath":
             return m.group("capkeep") + self.token("cappath", m.group("capval"))

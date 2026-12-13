@@ -2127,13 +2127,194 @@ class JsonLinesTests(TestCase):
         self.assertIn('"text": "contact [USER-', out)
 
 
+# ---------------------------------------------------------------------------
+# Media links and IDs (video, music, streaming), and share/session paths
+# ---------------------------------------------------------------------------
+
+# Links without a scheme, as an app's logcat or a JSON dump prints them: one
+# row per service and link shape, invented ids. (service, link)
+MEDIA_SAMPLES = [
+    ("Dailymotion", "www.dailymotion.com/video/x8abc12"),
+    ("Dailymotion short", "dai.ly/x8abc12"),
+    ("SoundCloud", "soundcloud.com/some-artist/some-track-2025"),
+    ("Spotify album", "open.spotify.com/album/1aBcDeFgHiJkLmNoPqRsTu"),
+    ("Spotify episode", "open.spotify.com/episode/2aBcDeFgHiJkLmNoPqRsTu"),
+    ("Spotify playlist", "open.spotify.com/playlist/3aBcDeFgHiJkLmNoPqRsTu"),
+    ("Spotify track", "open.spotify.com/track/4aBcDeFgHiJkLmNoPqRsTu"),
+    ("Twitch", "www.twitch.tv/videos/1234567890"),
+    ("Twitch channel", "twitch.tv/somestreamer"),
+    ("Vimeo", "vimeo.com/123456789"),
+    ("Vimeo player", "player.vimeo.com/video/123456789"),
+    ("YouTube watch", "www.youtube.com/watch?v=aB3dE5fG7hJ&list=PLaBcDeFgHiJkLmNoPq"),
+    ("YouTube short link", "youtu.be/aB3dE5fG7hJ"),
+    ("YouTube shorts", "m.youtube.com/shorts/aB3dE5fG7hJ"),
+    ("YouTube music", "music.youtube.com/watch?v=aB3dE5fG7hJ"),
+    ("YouTube live", "youtube.com/live/aB3dE5fG7hJ"),
+    ("YouTube embed", "www.youtube-nocookie.com/embed/aB3dE5fG7hJ"),
+    ("YouTube channel", "youtube.com/channel/UCaBcDeFgHiJkLmNoPqRsTuV"),
+    ("YouTube handle", "youtube.com/@somecreator"),
+    ("YouTube playlist", "www.youtube.com/playlist?list=PLaBcDeFgHiJkLmNoPq"),
+]
+MEDIA_LINE_SHAPES = [
+    "D NewPlayer: start playing {link} at 0s",
+    'I Share: {{"url":"{link}","title":"x"}}',
+    "E Player: failed to load [{link}]",
+]
+
+# Media ids behind a label: (label, line, id that must go)
+MEDIA_IDS = [
+    ("json videoId", '{"videoId":"aB3dE5fG7hJ","lengthSeconds":"212"}', "aB3dE5fG7hJ"),
+    ("json playlistId", '{"playlistId":"PLaBcDeFgHiJkLmNoPq"}', "PLaBcDeFgHiJkLmNoPq"),
+    ("json channelId", '{"channelId": "UCaBcDeFgHiJkLmNoPqRsTuV"}', "UCaBcDeFgHiJkLmNoPqRsTuV"),
+    ("json browseId", '{"browseId":"VLPLaBcDeFgHiJkLmNoPq"}', "VLPLaBcDeFgHiJkLmNoPq"),
+    ("escaped json", 'text="{\\"videoId\\":\\"aB3dE5fG7hJ\\"}"', "aB3dE5fG7hJ"),
+    ("key=value videoId", "W Extractor: retry videoId=aB3dE5fG7hJ attempt=2", "aB3dE5fG7hJ"),
+    ("key=value video_id", "fetch video_id=aB3dE5fG7hJ&el=detailpage", "aB3dE5fG7hJ"),
+    ("list=", "queue list=PLaBcDeFgHiJkLmNoPq index=3", "PLaBcDeFgHiJkLmNoPq"),
+    ("spotify uri", "Player: now playing spotify:track:4aBcDeFgHiJkLmNoPqRsTu", "4aBcDeFgHiJkLmNoPqRsTu"),
+]
+
+# Share and session links whose id alone opens the thing: short share links
+# (as in Nextcloud), invite links, session viewers and their APIs, and
+# lecture/meeting archives. (route before the id, id, rest after it)
+SESSION_ID = "Ab3_dE5fG7hJ-k9L"
+ARCHIVE_ID = "QWJjRGVmZ2hpams%3D"
+SESSION_PATHS = [
+    ("/s/", SESSION_ID, ""),
+    ("/index.php/s/", "aBcDeFg1234hIjK", ""),
+    ("/share/", SESSION_ID, ""),
+    ("/invite/", SESSION_ID, ""),
+    ("/ws/view/", SESSION_ID, ""),
+    ("/sessions/", SESSION_ID, "/compare"),
+    ("/api/sessions/", SESSION_ID, "/transcript"),
+    ("/archivesession/", ARCHIVE_ID, ""),
+    ("/archive/", ARCHIVE_ID, ""),
+    ("/archivemedia/", ARCHIVE_ID, "/0/audio.vtt"),
+    ("/archive_messages/", ARCHIVE_ID, "?since=0"),
+    ("/present/", "Xy7Zw9Qr", ""),
+]
+SESSION_SHAPES = [
+    '10.0.0.5 - - [15/Jan/2025:10:00:00 +0000] "GET {path} HTTP/1.1" 200 512',
+    "proxy: upstream lectures.example.edu{path} took 12ms",
+    "vtt {path}",
+]
+
+# Lines that must come through untouched.
+MEDIA_SESSION_KEEP = [
+    "at org.example.services.youtube.extractors.StreamExtractor.fetch(StreamExtractor.java:42)",
+    "I ActivityManager: Start proc 4321:com.example.youtube/u0a123 for activity",
+    "visit youtube.com for more",
+    "query v=1 ok",
+    "GET /s/abc123 HTTP/1.1",
+    "GET /sessions HTTP/1.1",
+    "GET /api/sessions/current HTTP/1.1",
+    "GET /share/settings HTTP/1.1",
+    "throughput 12 MB/s/core",
+]
+
+
+class MediaLinkTests(_ScrubMixin, TestCase):
+    """Which videos, tracks or channels were watched leaks through a link that
+    has no scheme, and through an id behind a label."""
+
+    def test_every_link_becomes_one_token_in_every_shape(self):
+        red = self._red()
+        for service, link in MEDIA_SAMPLES:
+            for shape in MEDIA_LINE_SHAPES:
+                line = shape.format(link=link)
+                with self.subTest(service=service, line=line):
+                    self.assertGreater(leak_check(line)["medialink"], 0)
+                    out = self._scrub([line], red)
+                    self.assertNotIn(link.split("/", 1)[1], out)
+                    self.assertRegex(out, r"\[MEDIA-[0-9a-f]{6}\]")
+                    # The text around it stays.
+                    before, after = shape.split("{link}")
+                    self.assertTrue(out.startswith(before.format()), out)
+                    self.assertTrue(out.rstrip("\n").endswith(after.format()), out)
+                    self.assertEqual(sum(leak_check(out).values()), 0, out)
+
+    def test_the_same_link_gets_the_same_token(self):
+        red = self._red()
+        out = self._scrub([f"a {MEDIA_SAMPLES[13][1]} b {MEDIA_SAMPLES[13][1]}"], red)
+        tokens = re.findall(r"\[MEDIA-[0-9a-f]{6}\]", out)
+        self.assertEqual(len(tokens), 2)
+        self.assertEqual(tokens[0], tokens[1])
+
+    def test_a_link_with_a_scheme_is_still_one_url_token(self):
+        out = self._scrub(["open https://www.youtube.com/watch?v=aB3dE5fG7hJ now"])
+        self.assertIn("open [URL-", out)
+        self.assertNotIn("aB3dE5fG7hJ", out)
+        self.assertNotIn("MEDIA", out)
+
+    def test_labelled_ids_keep_the_label_and_lose_the_id(self):
+        red = self._red()
+        for label, line, value in MEDIA_IDS:
+            with self.subTest(label):
+                self.assertGreater(leak_check(line)["mediaid"], 0)
+                out = self._scrub([line], red)
+                self.assertNotIn(value, out)
+                self.assertIn("[MEDIA-", out)
+                self.assertEqual(sum(leak_check(out).values()), 0, out)
+        out = self._scrub(['{"videoId":"aB3dE5fG7hJ"}'])
+        self.assertTrue(out.startswith('{"videoId":"[MEDIA-'), out)
+
+    def test_ids_in_a_json_lines_row(self):
+        row = json.dumps({"log": 'player {"videoId":"aB3dE5fG7hJ"} youtu.be/aB3dE5fG7hJ\n'})
+        out = self._scrub([row])
+        self.assertNotIn("aB3dE5fG7hJ", out)
+        json.loads(out)
+
+    def test_lines_without_media_or_sessions_are_untouched(self):
+        red = self._red()
+        for line in MEDIA_SESSION_KEEP:
+            with self.subTest(line):
+                self.assertEqual(self._scrub([line], red), line + "\n")
+                self.assertEqual(sum(leak_check(line).values()), 0, line)
+
+
+class SessionPathTests(_ScrubMixin, TestCase):
+    """A share or session link opens the thing for anyone who has it: the
+    route stays readable, the id becomes a [SESSION-…] token."""
+
+    def test_every_route_in_every_shape(self):
+        red = self._red()
+        for route, value, rest in SESSION_PATHS:
+            for shape in SESSION_SHAPES:
+                line = shape.format(path=route + value + rest)
+                with self.subTest(line):
+                    self.assertGreater(leak_check(line)["sessionpath"], 0)
+                    out = self._scrub([line], red)
+                    self.assertNotIn(value, out)
+                    self.assertRegex(out, re.escape(route) + r"\[SESSION-[0-9a-f]{6}\]"
+                                     + re.escape(rest))
+                    self.assertEqual(sum(leak_check(out).values()), 0, out)
+
+    def test_one_id_correlates_across_routes(self):
+        out = self._scrub([f"GET /s/{SESSION_ID}", f"ws /ws/view/{SESSION_ID}",
+                           f"GET /api/sessions/{SESSION_ID}/compare"])
+        tokens = re.findall(r"\[SESSION-[0-9a-f]{6}\]", out)
+        self.assertEqual(len(tokens), 3)
+        self.assertEqual(len(set(tokens)), 1)
+
+    def test_a_resume_token_is_a_password(self):
+        line = '{"type":"resume","resume_token":"Zx9_Yw8-Vu7Ts6Rq5Po4Nm"}'
+        self.assertGreater(leak_check(line)["password"], 0)
+        out = self._scrub([line])
+        self.assertNotIn("Zx9_Yw8", out)
+        self.assertIn('"resume_token":"[PASSWORD-', out)
+
+
 class RuleGateTests(TestCase):
     def test_the_rule_gates_never_change_a_result(self):
         lines = ([line for _, line, _ in SECRET_SAMPLES] + SSHD_SAMPLE
                  + OPENVPN_SAMPLE + TAILSCALE_SAMPLE + WIREGUARD_SAMPLE + ZEROTIER_SAMPLE
                  + MATRIX_SAMPLE + ZULIP_MSGS
                  + [shape.replace("{login}", login) for login in LOGINS for shape in LOGIN_SHAPES]
-                 + [f"dns: resolver {url} ready" for _, url, _ in DOH_PROVIDERS])
+                 + [f"dns: resolver {url} ready" for _, url, _ in DOH_PROVIDERS]
+                 + [shape.format(link=link) for _, link in MEDIA_SAMPLES for shape in MEDIA_LINE_SHAPES]
+                 + [line for _, line, _ in MEDIA_IDS] + MEDIA_SESSION_KEEP
+                 + [shape.format(path=r + v + rest) for r, v, rest in SESSION_PATHS
+                    for shape in SESSION_SHAPES])
         red = Redactor(salt=b"\x07" * 32)
         for line in lines:
             self.assertEqual(red._sub(line), red.pattern.sub(red._replace, line), line)
