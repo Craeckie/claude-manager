@@ -858,3 +858,23 @@ class IdeaPriorityTests(TestCase):
         services.update_idea(closed_high["id"], {"notes": "touched"})
         order = [i["id"] for i in services.list_ideas(project="musicbox")]
         self.assertEqual(order, [open_low["id"], closed_high["id"], closed_low["id"]])
+
+
+class ProjectFolderValidationTests(TestCase):
+    """folder is a relative path under the workspace root, nested or not (idea 883)."""
+
+    def test_nested_folder_is_accepted(self):
+        project = services.create_project({"name": "Web", "folder": "suite/web"})
+        self.assertEqual(project["folder"], "suite/web")
+
+    def test_unclean_folders_are_refused(self):
+        for i, folder in enumerate(["/abs", "../x", "a/../b", "a/./b", "a//b", "a/", ".", "a\\b"]):
+            with self.subTest(folder=folder):
+                with self.assertRaises(services.ValidationFailed) as ctx:
+                    services.create_project({"name": f"P{i}", "folder": folder})
+                self.assertIn("folder", ctx.exception.errors)
+
+    def test_update_to_unclean_folder_is_refused(self):
+        project = Project.objects.create(name="A", folder="a")
+        with self.assertRaises(services.ValidationFailed):
+            services.update_project(project.pk, {"folder": "../a"})

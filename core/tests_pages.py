@@ -465,3 +465,34 @@ class NavTests(TestCase):
                 self.assertIn(f">{label}</a>", nav, url)
             self.assertEqual(nav.count('aria-current="page"'), 1, url)
             self.assertIn(f'aria-current="page">{current}</a>', nav, url)
+
+
+class NestedFolderTests(TestCase):
+    """A project may live in a subfolder of another project's folder (idea 883)."""
+
+    def setUp(self):
+        self.project = Project.objects.create(name="Web", folder="suite/web")
+        Idea.objects.create(project=self.project, title="Nested idea")
+
+    def test_ideas_page_links_the_nested_project(self):
+        response = self.client.get(reverse("core:home"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'href="/projects/suite/web/"')
+
+    def test_projects_page_renders(self):
+        response = self.client.get(reverse("core:projects"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'href="/projects/suite/web/"')
+
+    def test_project_page_is_addressed_by_nested_folder(self):
+        response = self.client.get("/projects/suite/web/")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Nested idea")
+
+    def test_numeric_pk_redirects_to_nested_folder(self):
+        response = self.client.get(f"/projects/{self.project.pk}/")
+        self.assertRedirects(response, "/projects/suite/web/", fetch_redirect_response=False)
+
+    def test_pk_routes_are_not_shadowed(self):
+        self.assertEqual(self.client.get(f"/projects/{self.project.pk}/edit/").status_code, 200)
+        self.assertEqual(self.client.get(f"/projects/{self.project.pk}/card/").status_code, 200)

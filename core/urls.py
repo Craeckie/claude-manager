@@ -9,7 +9,6 @@ urlpatterns = [
     path("changes/", views.changes, name="changes"),
     path("activity/", views.activity_feed, name="activity"),
     path("projects/", views.projects, name="projects"),
-    path("projects/<str:ref>/", views.project_detail, name="project_detail"),
     path("projects/<int:pk>/ideas/new/", views.idea_new, name="idea_new"),
     path("ideas/<int:pk>/", views.idea_detail, name="idea_detail"),
     path("ideas/<int:pk>/transition/", views.idea_transition, name="idea_transition"),
@@ -30,6 +29,9 @@ urlpatterns = [
     path("projects/<int:pk>/transition/", views.project_transition, name="project_transition"),
     path("projects/<int:pk>/edit/", views.project_edit, name="project_edit"),
     path("projects/<int:pk>/card/", views.project_card, name="project_card"),
+    # Last of the projects/ routes: <path:> takes a nested folder (suite/web), so it
+    # would otherwise swallow projects/<pk>/edit/ and the like.
+    path("projects/<path:ref>/", views.project_detail, name="project_detail"),
     path("recurring/", views.recurring_list, name="recurring"),
     path("recurring/new/", views.recurring_new, name="recurring_new"),
     path("recurring/<int:pk>/edit/", views.recurring_edit, name="recurring_edit"),

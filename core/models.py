@@ -6,6 +6,7 @@ import re
 import markdown
 import nh3
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from datetime import timedelta
 
@@ -265,6 +266,20 @@ class IdeaManager(models.Manager):
         return super().get_queryset().order_by(rank, "-updated_at", "-pk")
 
 
+def validate_folder(value):
+    """A project folder is a clean relative path under the workspace root.
+
+    It may be nested (`suite/web`, a part of another project with its own ideas), but
+    never absolute, never with an empty, `.` or `..` segment, and never with a backslash.
+    """
+    parts = value.split("/")
+    if "\\" in value or any(part in ("", ".", "..") for part in parts):
+        raise ValidationError(
+            "Enter a relative folder under the workspace root, like `name` or `name/part`: "
+            "no leading or trailing slash, no empty, `.` or `..` part, no backslash."
+        )
+
+
 class Project(models.Model):
     class Status(models.TextChoices):
         IDEA = "idea", "Idea"
@@ -289,7 +304,7 @@ class Project(models.Model):
     QUIET_GIT_STATUSES = {GitStatus.NOT_CHECKED, GitStatus.CLEAN, GitStatus.NOT_A_REPO}
 
     name = models.CharField(max_length=200, unique=True)
-    folder = models.CharField(max_length=200, unique=True)
+    folder = models.CharField(max_length=200, unique=True, validators=[validate_folder])
     description = models.TextField(blank=True)
     tags = models.JSONField(
         default=list,

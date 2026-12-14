@@ -123,7 +123,8 @@ USE_TZ = True
 DISPLAY_TIME_ZONE = os.environ.get("DISPLAY_TIME_ZONE", "UTC")
 
 # --- workspace -------------------------------------------------------------------
-# Every project is a folder directly under CM_WORKSPACE_ROOT; an idea's prompt tells
+# Every project is a folder under CM_WORKSPACE_ROOT, usually directly under it, or nested
+# (`suite/web`) for a part of another project; an idea's prompt tells
 # the agent to cd there and to read CM_WORKSPACE_ROOT/CLAUDE.md first.
 WORKSPACE_ROOT = os.environ.get("CM_WORKSPACE_ROOT", "/workspace").rstrip("/")
 
