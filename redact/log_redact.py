@@ -545,8 +545,32 @@ _SPELLING = {"a": _A, "ä": _A, "ae": _A, "o": _O, "ö": _O, "oe": _O,
 _PART_SEP = r"(?:[ ._+-]{1,3}|%20)?"
 # "Last, First" and "Last First", also URL-encoded.
 _REVERSED_SEP = r"(?:(?:,|%2C)(?:[ +]|%20)?|[ +]|%20)"
-# A term starts at a word start, or right after a %XX escape (`q=hello%20Mueller`).
-_TERM_START = r"(?:(?<!\w)|(?<=%[0-9a-f]{2}))"
+# A term starts right after a %XX escape (`q=hello%20Mueller`) too, not only at a word start.
+_AFTER_ESCAPE = r"(?<=%[0-9a-f]{2})"
+
+
+def _edge_before(ch: str) -> str:
+    """What may not come right before an entry that starts with `ch`. Only the
+    entry's own kind of character counts as "the same word": a letter edge
+    stops at a letter, a digit edge at a letter or digit. `_` and digits next
+    to a letter are separators, so `dev_name`, `NAME_X` and `name2` all match
+    (`\\w` counts `_` and digits as word characters and let them through)."""
+    if ch.isalpha():
+        return r"(?<![^\W\d_])"
+    if ch.isdigit():
+        return r"(?<![^\W_])"
+    return r"(?<!\w)"
+
+
+def _edge_after(ch: str) -> str:
+    """What may not come right after an entry that ends with `ch`; see _edge_before."""
+    if ch.isalpha():
+        return r"(?![^\W\d_])"
+    if ch.isdigit():
+        return r"(?![^\W_])"
+    return r"(?!\w)"
+
+
 _SUFFIX_MIN_LENGTH = 4
 _LETTERS = re.compile(r"[^\W\d_]+")
 _SEPARATORS = re.compile(r"[\s._+,-]+")
@@ -622,14 +646,17 @@ class _Terms:
             parts = canonical.split()
             words = [_word_source(p) for p in parts]
             starts |= _first_chars(parts[0]) | _first_chars(parts[-1])
-            forward = (_PART_SEP.join(words), len(parts[-1]) >= _SUFFIX_MIN_LENGTH)
+            forward = (_PART_SEP.join(words), len(parts[-1]) >= _SUFFIX_MIN_LENGTH,
+                       parts[0][0], parts[-1][-1])
             forms = [(forward, _term_key(canonical))]
             if len(parts) == 2:
-                reverse = (_REVERSED_SEP.join(reversed(words)), len(parts[0]) >= _SUFFIX_MIN_LENGTH)
+                reverse = (_REVERSED_SEP.join(reversed(words)), len(parts[0]) >= _SUFFIX_MIN_LENGTH,
+                           parts[1][0], parts[0][-1])
                 forms.append((reverse, _term_key(parts[1] + parts[0])))
             alts = []
-            for (body, suffixable), key in forms:
-                alts.append(body + (r"[^\W\d_]*" if suffixable else "") + r"(?!\w)")
+            for (body, suffixable, first, last), key in forms:
+                start = f"(?:{_edge_before(first)}|{_AFTER_ESCAPE})"
+                alts.append(start + body + (r"[^\W\d_]*" if suffixable else "") + _edge_after(last))
                 if key and (key not in self._keys or canonical < self._keys[key][0]):
                     self._keys[key] = (canonical, suffixable)
             self._alts.append("(?:" + "|".join(alts) + ")")
@@ -642,7 +669,7 @@ class _Terms:
         a variant steps aside where an address starts, or `alice@example.com` would
         become `[TERM-…]@example.com`: the email rule then tokenises the whole address."""
         guard = f"(?!{_EMAIL_FROM_START})" if email_guard else ""
-        return f"(?i:{_TERM_START}(?={self._start}){guard}(?:{'|'.join(self._alts)}))"
+        return f"(?i:(?={self._start}){guard}(?:{'|'.join(self._alts)}))"
 
     def entry(self, matched: str) -> str | None:
         """The entry (lower-cased) a matched text is a variant of, or None."""
@@ -740,9 +767,13 @@ class Redactor:
             parts = [f"(?P<{name}>{scoped(pat)})" for name, pat in rules]
             if redact_names:
                 parts.append(scoped(JSON_NAME_FIELDS))
-            if hosts:
-                alts = "|".join(re.escape(h) for h in sorted(hosts, key=len, reverse=True))
-                parts.insert(0, f"(?P<host>(?<![\\w.-])(?:{alts})(?![\\w-]))")
+            if any(hosts or ()):
+                # Any case, and `_` or a digit next to a letter is a separator (as
+                # for own words); `.` and `-` still join a longer host name.
+                alts = "|".join(
+                    rf"(?<![.-]){_edge_before(h[0])}{re.escape(h)}(?!-){_edge_after(h[-1])}"
+                    for h in sorted(hosts, key=len, reverse=True) if h)
+                parts.insert(0, f"(?P<host>(?i:{alts}))")
             if custom:
                 parts.insert(0, f"(?P<term>{custom})")
             return re.compile("|".join(parts))

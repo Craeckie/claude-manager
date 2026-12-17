@@ -174,8 +174,11 @@ def leak_check(
         if matchers and (n := _custom_hits(line, matchers)):
             hits["custom_term"] += n
     if names:
+        # Any case, as the redactor matches them; placeholders cut out first so a
+        # name like "name" does not flag every `[NAME-...]`.
+        folded = [seg.casefold() for seg in PLACEHOLDER_SPLIT.split(line)]
         for name in names:
-            if name and name in line:
+            if name and any(name.casefold() in seg for seg in folded):
                 hits["literal_name"] += 1
     return hits
 

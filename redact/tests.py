@@ -2624,8 +2624,8 @@ class CustomTermsTests(_ScrubMixin, TestCase):
 
     def test_a_term_is_case_insensitive_and_bounded_by_word_edges(self):
         out = self._red([TERM]).scrub(f"{TERM} {TERM.upper()} {TERM.lower()}, {TERM}2 x{TERM}\n")
-        self.assertEqual(out.count("[TERM-"), 3)
-        self.assertIn(f"{TERM}2", out)
+        self.assertEqual(out.count("[TERM-"), 4)
+        self.assertIn("]2 ", out)  # a digit is a separator, not part of the word
         self.assertIn(f"x{TERM}", out)
         # A word of 3 characters has no suffix (Ann / Anna); see CustomTermVariantTests.
         self.assertEqual(self._red(["Ann"]).scrub("Anna Ann\n").count("[TERM-"), 1)
@@ -2737,7 +2737,8 @@ class CustomTermsTests(_ScrubMixin, TestCase):
         hits = leak_check(f"still {TERM.upper()} and proj-123 here",
                           terms=[TERM], patterns=[r"proj-\d+"])
         self.assertEqual(hits["custom_term"], 2)
-        self.assertEqual(leak_check(f"{TERM}2", terms=[TERM]).get("custom_term", 0), 0)
+        self.assertEqual(leak_check(f"{TERM}2", terms=[TERM])["custom_term"], 1)
+        self.assertEqual(leak_check(f"x{TERM}", terms=[TERM]).get("custom_term", 0), 0)
 
     def test_leak_check_ignores_the_redactors_own_placeholders(self):
         # `\d+` and the word "term" both occur inside "[TERM-123456]".
@@ -2791,14 +2792,86 @@ TERM_NEGATIVES = [
     ("Mustermann", "Muster"),         # a prefix shorter than the term
     ("Mustermann", "Mustang"),
     ("Mustermann", "xMustermann"),    # a variant starts at a word start
-    ("Mustermann", "Mustermann2"),    # suffix letters only, no digits
-    ("Mustermann", "Mustermann_x"),
     ("Max Mustermann", "Maxx Mustermann"),     # the first part takes no suffix
     ("Max Mustermann", "Max Muster"),
     ("Max Mustermann", "Mustermann Maxx"),     # reversed: the part at the end takes the suffix
     ("Müller", "Mülle"),
-    ("Müller", "Mullerx2"),
 ]
+
+
+class WordEdgeTests(TestCase):
+    """An own word or a listed name is its own token when `_` or a digit touches
+    it (`dev_name`, `NAME_X`, `name2`): Python's `\\w` counts both as word
+    characters, so a `(?<!\\w)` edge let every such copy through unredacted, and
+    the leak check, built from the same regex, reported it clean."""
+
+    SALT = b"\x07" * 32
+
+    def _term(self, text, entry=TERM):
+        return Redactor(salt=self.SALT, terms=[entry]).scrub(f"{text}\n").rstrip("\n")
+
+    def _name(self, text, name="desk1"):
+        return Redactor(salt=self.SALT, hosts=[name]).scrub(f"{text}\n").rstrip("\n")
+
+    def test_a_term_next_to_an_underscore_or_a_digit_is_redacted(self):
+        token = self._term(TERM)
+        cases = {
+            f"dev_{TERM}": f"dev_{token}",
+            f"{TERM.upper()}_dev": f"{token}_dev",
+            f"run_{TERM.lower()}_x": f"run_{token}_x",
+            f"{TERM}2": f"{token}2",
+            f"2{TERM}": f"2{token}",
+            f"/var/cache/{TERM}_v2/": f"/var/cache/{token}_v2/",
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self._term(text), want)
+
+    def test_a_letter_still_joins_a_term_to_a_longer_word(self):
+        for text in (f"x{TERM}", f"pre{TERM.lower()}_x"):
+            with self.subTest(text=text):
+                self.assertEqual(self._term(text), text)
+
+    def test_an_entry_ending_in_a_digit_stops_at_a_digit(self):
+        entry = "desk1"
+        token = self._term(entry, entry)
+        self.assertEqual(self._term("desk12", entry), "desk12")
+        self.assertEqual(self._term("desk1_x DESK1", entry), f"{token}_x {token}")
+        self.assertEqual(self._term(f"{PHRASE}3", PHRASE), f"{PHRASE}3")
+
+    def test_a_term_in_a_json_value_next_to_an_underscore(self):
+        token = self._term(TERM)
+        row = json.dumps({"_msg": f"user {TERM.lower()}_admin logged in"})
+        out = Redactor(salt=self.SALT, terms=[TERM]).scrub(row + "\n")
+        self.assertEqual(json.loads(out)["_msg"], f"user {token}_admin logged in")
+
+    def test_a_listed_name_in_any_case_next_to_an_underscore_or_a_digit(self):
+        token = self._name("desk1")
+        self.assertRegex(token, r"^\[NAME-[0-9a-f]+\]$")
+        cases = {
+            "DESK1_backup": f"{token}_backup",
+            "host=Desk1 up": f"host={token} up",
+            "x_desk1": f"x_{token}",
+            "desk12": "desk12",              # a digit edge stops at a digit
+            "desk1-desktop": "desk1-desktop",  # `-` still makes a longer name
+            "xdesk1": "xdesk1",
+        }
+        for text, want in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(self._name(text), want)
+
+    def test_an_empty_name_in_the_list_is_ignored(self):
+        self.assertEqual(Redactor(salt=self.SALT, hosts=["", "desk1"]).scrub("desk1_x\n"),
+                         self._name("desk1_x") + "\n")
+        self.assertEqual(Redactor(salt=self.SALT, hosts=[""]).scrub("plain\n"), "plain\n")
+
+    def test_the_leak_check_sees_what_the_redactor_now_catches(self):
+        self.assertEqual(leak_check(f"x {TERM.upper()}_dev", terms=[TERM])["custom_term"], 1)
+        self.assertEqual(leak_check("x DESK1_y", names=["desk1"])["literal_name"], 1)
+        # The names check ignores the redactor's own placeholders.
+        self.assertEqual(leak_check("a [NAME-0a1b2c] b", names=["name"]).get("literal_name", 0), 0)
+        out = self._name("DESK1_backup desk1")
+        self.assertEqual(leak_check(out, names=["desk1"]).get("literal_name", 0), 0)
 
 
 class CustomTermVariantTests(_ScrubMixin, TestCase):
