@@ -8,11 +8,12 @@ line-at-a-time redaction, and a post-hoc leak check over the redacted output.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import ipaddress
 import re
 from collections import Counter
-from typing import Iterable, Iterator
+from typing import Callable, Iterable, Iterator
 from urllib.parse import urlsplit
 
 from .log_redact import (
@@ -21,7 +22,30 @@ from .log_redact import (
     URL_KEEP_HOST_ONLY, CustomEntryError, Redactor, _SSID_SKIP, compile_custom, json_row,
 )
 
-__all__ = ["redact_stream", "leak_check", "Redactor", "CustomEntryError"]
+__all__ = ["redact_stream", "leak_check", "LeakList", "Redactor", "CustomEntryError"]
+
+# How many leak hits a LeakList keeps for showing.
+MAX_LISTED_LEAKS = 200
+
+# Receives (kind, readable string) for each thing the leak check flags.
+Found = Callable[[str, str], None]
+
+
+class LeakList:
+    """The strings the leak check flagged, with their line numbers, for the person
+    who sent the log. They are unredacted: response only, never disk or a log line.
+    Set `line` before each leak_check() call that gets `add`."""
+
+    def __init__(self) -> None:
+        self.hits: list[dict] = []
+        self.omitted = 0
+        self.line = 0
+
+    def add(self, kind: str, value: str) -> None:
+        if len(self.hits) < MAX_LISTED_LEAKS:
+            self.hits.append({"line": self.line, "kind": kind, "value": value})
+        else:
+            self.omitted += 1
 
 
 def redact_stream(lines: Iterable[str], redactor: Redactor) -> Iterator[str]:
@@ -132,14 +156,62 @@ def _custom_matchers(terms: tuple[str, ...], patterns: tuple[str, ...]) -> list[
     return compile_custom(list(terms), list(patterns))
 
 
-def _custom_hits(text: str, matchers: list[re.Pattern[str]]) -> int:
+def _holes(text: str) -> list[tuple[int, int]]:
+    """Where the placeholders are, in order."""
+    return [m.span() for m in PLACEHOLDER_SPLIT.finditer(text)]
+
+
+def _report(
+    found: Found, kind: str, text: str, start: int, end: int, holes: list[tuple[int, int]]
+) -> None:
+    """Report text[start:end] without any placeholder, or part of one, inside it:
+    each readable piece that is worth replacing (2+ characters, not punctuation
+    alone) goes to `found`. `holes` is `_holes(text)`."""
+    pos = start
+    for i in range(bisect.bisect_right(holes, start, key=lambda h: h[1]), len(holes)):
+        hole_start, hole_end = holes[i]
+        if hole_start >= end:
+            break
+        _piece(found, kind, text[pos:max(pos, hole_start)])
+        pos = hole_end
+    _piece(found, kind, text[pos:max(pos, end)])
+
+
+def _piece(found: Found, kind: str, piece: str) -> None:
+    piece = piece.strip()
+    if len(piece) > 1 and any(c.isalnum() for c in piece):
+        found(kind, piece)
+
+
+def _report_names(found: Found, text: str, names: list[str]) -> None:
+    """Every occurrence of each name in `text`, any case, in its original spelling."""
+    for segment in PLACEHOLDER_SPLIT.split(text):
+        folded, origin = [], []  # casefold() can lengthen: map back to `segment`
+        for i, ch in enumerate(segment):
+            for c in ch.casefold():
+                folded.append(c)
+                origin.append(i)
+        haystack = "".join(folded)
+        for name in names:
+            needle = name.casefold()
+            at = haystack.find(needle) if needle else -1
+            while at >= 0:
+                _piece(found, "literal_name", segment[origin[at]:origin[at + len(needle) - 1] + 1])
+                at = haystack.find(needle, at + len(needle))
+
+
+def _custom_hits(text: str, matchers: list[re.Pattern[str]], found: Found | None = None) -> int:
     """User entries still readable in `text`. The redactor's own placeholders are
     cut out first: a pattern like `\\d+` or a term like "term" would otherwise
     match the hex or the kind inside `[TERM-0a1b2c]` and flag every line."""
     n = 0
     for segment in PLACEHOLDER_SPLIT.split(text):
         for rx in matchers:
-            n += sum(1 for m in rx.finditer(segment) if m.end() > m.start())
+            for m in rx.finditer(segment):
+                if m.end() > m.start():
+                    n += 1
+                    if found and len(m.group()) > 1:
+                        found("custom_term", m.group())
     return n
 
 
@@ -148,6 +220,7 @@ def leak_check(
     names: list[str] | None = None,
     terms: list[str] | None = None,
     patterns: list[str] | None = None,
+    found: Found | None = None,
 ) -> Counter:
     """Count anything in `line` that still looks like a public IPv4/IPv6
     address or an email — i.e. something the redactor should have caught but
@@ -155,23 +228,28 @@ def leak_check(
     Tailscale, ::1, ...). A JSON-lines row is checked value by value,
     decoded, the way the redactor scrubbed it. The user's own `terms` (whole
     words, any case, with the variants the redactor matches) and `patterns` (regexes) count as `custom_term` when one is
-    still there."""
+    still there.
+
+    `found` also receives (kind, string) for what was flagged: only the part to
+    replace, without its label and placeholders. It does not change the counts."""
     matchers = _custom_matchers(tuple(terms or ()), tuple(patterns or ())) if (terms or patterns) else []
     row = json_row(line.rstrip("\r\n"))
     if row is not None:
         hits: Counter = Counter()
         for value in _string_values(row):
-            hits.update(_leak_check_entry(value))
+            hits.update(_leak_check_entry(value, found))
             if matchers:
-                if n := _custom_hits(value, matchers):
+                if n := _custom_hits(value, matchers, found):
                     hits["custom_term"] += n
         for key in JSON_ID_FIELDS:
             value = row.get(key)
             if isinstance(value, str) and value and not _PLACEHOLDER_RE.match(value):
                 hits["jsonid"] += 1
+                if found:
+                    _report(found, "jsonid", value, 0, len(value), _holes(value))
     else:
-        hits = _leak_check_entry(line)
-        if matchers and (n := _custom_hits(line, matchers)):
+        hits = _leak_check_entry(line, found)
+        if matchers and (n := _custom_hits(line, matchers, found)):
             hits["custom_term"] += n
     if names:
         # Any case, as the redactor matches them; placeholders cut out first so a
@@ -180,6 +258,9 @@ def leak_check(
         for name in names:
             if name and any(name.casefold() in seg for seg in folded):
                 hits["literal_name"] += 1
+        if found and hits["literal_name"]:  # rare, and the walk is per character
+            for text in _string_values(row) if row is not None else (line,):
+                _report_names(found, text, names)
     return hits
 
 
@@ -191,31 +272,44 @@ def _doh_path_survived(url: str) -> bool:
     return (parsed.hostname or "").lower() in URL_KEEP_HOST_ONLY and parsed.path not in ("", "/")
 
 
-def _leak_check_entry(line: str) -> Counter:
+def _leak_check_entry(line: str, found: Found | None = None) -> Counter:
     hits: Counter = Counter()
+    holes: list[tuple[int, int]] | None = None
+
+    def report(kind: str, start: int, end: int) -> None:
+        nonlocal holes
+        if found:
+            if holes is None:
+                holes = _holes(line)
+            _report(found, kind, line, start, end, holes)
+
+    def hit(kind: str, m: re.Match, group: str | int = 0) -> None:
+        hits[kind] += 1
+        report(kind, *m.span(group))
 
     for m in _EMAIL_RE.finditer(line):
-        hits["email"] += 1
+        hit("email", m)
 
     for m in _IPV4_RE.finditer(line):
         if not _ip_is_kept(m.group()) and not _is_package_version(line, m):
-            hits["ipv4"] += 1
+            hit("ipv4", m)
 
     for m in _IPV6_RE.finditer(line):
         if not _ip_is_kept(m.group()):
-            hits["ipv6"] += 1
+            hit("ipv6", m)
 
     for m in _LOGIN_RE.finditer(line):
-        hits["login"] += 1
+        hit("login", m, "loginval")
 
     for m in _STABLEID_RE.finditer(line):
-        hits["stableid"] += 1
+        hit("stableid", m)
 
     for m in _SSID_RE.finditer(line):
-        inner = (m.group("ssidq") or m.group("ssidu") or m.group("ssidk") or "").strip()
+        group = next((g for g in ("ssidq", "ssidu", "ssidk") if m.group(g)), 0)
+        inner = (m.group(group) if group else "").strip()
         if inner in _SSID_SKIP or _PLACEHOLDER_RE.match(inner):
             continue
-        hits["ssid"] += 1
+        hit("ssid", m, group)
 
     for m in _URL_RE.finditer(line):
         # A kept diagnostic URL (tailscale.com, a DoH provider) has no query
@@ -224,55 +318,70 @@ def _leak_check_entry(line: str) -> Counter:
         # provider is cut to scheme://host, so any path left on one is a
         # profile or device id that survived.
         if "?" in m.group() or _doh_path_survived(m.group()):
-            hits["url"] += 1
+            hit("url", m)
 
-    hits["oauth"] += len(_OAUTH_RE.findall(line))
+    for m in _OAUTH_RE.finditer(line):
+        hits["oauth"] += 1
+        # The value is the tail, as the redactor cuts it; the label stays.
+        if found and (tail := re.search(r"[0-9A-Za-z._~+/-]{8,}={0,2}$", m.group())):
+            report("oauth", m.start() + tail.start(), m.end())
     for m in _ZREQUESTER_RE.finditer(line):
-        realm = m.group("zrealm") or m.group("zsub") or m.group("zin")
-        if realm.lower() not in KEEP_REALMS:
-            hits["zrequester"] += 1
+        group = next(g for g in ("zrealm", "zsub", "zin") if m.group(g))
+        if m.group(group).lower() not in KEEP_REALMS:
+            hit("zrequester", m, group)
     for m in _ZUSERNAME_RE.finditer(line):
         if not _ALL_PLACEHOLDERS_RE.match(m.group("zuval")):
-            hits["zusername"] += 1
+            hit("zusername", m, "zuval")
     for m in _PUSHTOKEN_RE.finditer(line):
         if not _PLACEHOLDER_RE.match(m.group()):
-            hits["pushtoken"] += 1
-    hits["uuid"] += len(_UUID_RE.findall(line))
+            hit("pushtoken", m)
+    for m in _UUID_RE.finditer(line):
+        hit("uuid", m)
     for m in _DISPNAME_RE.finditer(line):
-        name = m.group("dnameq") or m.group("dnameu")
-        if not _PLACEHOLDER_RE.match(name):
-            hits["dispname"] += 1
+        group = "dnameq" if m.group("dnameq") else "dnameu"
+        if not _PLACEHOLDER_RE.match(m.group(group)):
+            hit("dispname", m, group)
     for m in _UPLOAD_RE.finditer(line):
         # The rule's value stops before "]", so the placeholder lacks its own.
         if not _PLACEHOLDER_RE.match(m.group("upval") + "]"):
-            hits["uploadpath"] += 1
-    hits["cappath"] += len(_CAPPATH_RE.findall(line))
+            hit("uploadpath", m, "upval")
+    for m in _CAPPATH_RE.finditer(line):
+        hit("cappath", m, "capval")
 
-    hits["secret"] += len(_SECRET_RE.findall(line))
-    hits["authheader"] += len(_AUTHHEADER_RE.findall(line))
+    for m in _SECRET_RE.finditer(line):
+        hit("secret", m)
+    for m in _AUTHHEADER_RE.finditer(line):
+        hit("authheader", m, "ahval")
     for m in _PASSWORD_RE.finditer(line):
         if m.group("pwval").lower() not in PASSWORD_KEEP:
-            hits["password"] += 1
-    hits["mxid"] += len(_MXID_RE.findall(line))
+            hit("password", m, "pwval")
+    for m in _MXID_RE.finditer(line):
+        hits["mxid"] += 1
+        report("mxid", m.start(), m.end("mxserver"))  # without the port
     for m in _CERTCN_RE.finditer(line):
         if not _PLACEHOLDER_RE.match(m.group("cnval") + "]"):
-            hits["certcn"] += 1
-    hits["ovpnpeer"] += len(_OVPNPEER_RE.findall(line))
-    hits["ztid"] += len(_ZTID_RE.findall(line))
+            hit("certcn", m, "cnval")
+    for m in _OVPNPEER_RE.finditer(line):
+        hit("ovpnpeer", m)
+    for m in _ZTID_RE.finditer(line):
+        hit("ztid", m)
     for m in _SSHUSER_RE.finditer(line):
         # A scrubbed Matrix id ("for user @[USER-...]") leaves just its "@".
         if m.group().strip("@.-_"):
-            hits["sshuser"] += 1
+            hit("sshuser", m)
 
-    hits["medialink"] += len(_MEDIALINK_RE.findall(line))
-    hits["mediaid"] += sum(1 for _ in _MEDIAID_RE.finditer(line))
-    hits["sessionpath"] += sum(1 for _ in _SESSIONPATH_RE.finditer(line))
+    for m in _MEDIALINK_RE.finditer(line):
+        hit("medialink", m)
+    for m in _MEDIAID_RE.finditer(line):
+        hit("mediaid", m, next(g for g in ("mival", "mlval", "msval") if m.group(g)))
+    for m in _SESSIONPATH_RE.finditer(line):
+        hit("sessionpath", m, "spval")
 
     marker = SQL_MARKER.search(line)
     if marker:
         for m in SQL_PART.finditer(line, marker.end()):
-            value = m.group("sqllit") or m.group("sqlkey") or m.group("sqlrow") or ""
-            if value and not _PLACEHOLDER_RE.match(value):
-                hits["sql"] += 1
+            group = next((g for g in ("sqllit", "sqlkey", "sqlrow") if m.group(g)), None)
+            if group and not _PLACEHOLDER_RE.match(m.group(group)):
+                hit("sql", m, group)
 
     return +hits

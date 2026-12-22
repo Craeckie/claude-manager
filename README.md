@@ -36,7 +36,9 @@ implement them and report back, all on the same record.
   tokens, JWTs, `Authorization` headers and passwords; VPN identities (WireGuard, Tailscale and
   Headscale, ZeroTier, OpenVPN); chat servers (Matrix, Zulip); JSON-lines exports (Loki,
   VictoriaLogs, Docker, journald); and Android logcat dumps, cut down to the VPN client's own
-  process. `redact/log_redact.py` is also a stdlib-only CLI for scrubbing inside a pipe.
+  process. `redact/log_redact.py` is also a stdlib-only CLI for scrubbing inside a pipe. The result
+  shows the replaced words with their placeholders and the strings the leak check flagged; a saved
+  log can be fixed (replace a string) or deleted from the screen.
 
 ## Docker
 

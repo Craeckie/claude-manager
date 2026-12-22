@@ -1945,6 +1945,62 @@ li.ideas-empty {
     font-size: 0.85rem;
 }
 
+/* Redacted words, flagged strings, and fixing or deleting a saved log (#925). */
+.redact-words code,
+.redact-flagged code,
+.redact-replaced code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.redact-words ul {
+    max-height: 20rem;
+    overflow: auto;
+}
+
+.redact-words details,
+.redact-fix,
+.redact-delete {
+    margin: 0.35rem 0;
+}
+
+.redact-flagged {
+    list-style: none;
+    padding: 0;
+    max-height: 20rem;
+    overflow: auto;
+}
+
+.redact-flagged label {
+    display: flex;
+    gap: 0.5rem;
+    align-items: baseline;
+}
+
+.redact-flagged span {
+    min-width: 0;
+}
+
+.redact-extra {
+    display: block;
+    margin-bottom: 0.5rem;
+}
+
+.redact-extra input {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.redact-replaced-none,
+.redact-action-error {
+    color: #c0392b;
+}
+
+.redact-delete button {
+    overflow-wrap: anywhere;
+}
+
 .redact-paste h2 {
     font-size: 1.1rem;
     margin: 1rem 0 0.5rem;

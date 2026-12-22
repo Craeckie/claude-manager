@@ -297,6 +297,70 @@
     });
   });
 
+  // ---- fix or delete a saved log ------------------------------------------------------
+  // The forms work without this; with it the page stays, and a scrub also carries the own
+  // words so the server can check for them again.
+
+  function postForm(form, headers) {
+    var button = form.querySelector("button[type=submit]");
+    var error = form.querySelector(".redact-action-error");
+    error.textContent = "";
+    button.disabled = true;
+    headers["X-Requested-With"] = "fetch";
+    return fetch(form.action, {
+      method: "POST", headers: headers, redirect: "manual",
+      body: new URLSearchParams(new FormData(form)),
+    }).then(function (resp) {
+      // A login wall in front of this route answers with a redirect.
+      if (resp.type === "opaqueredirect") throw new Error("sign in on the start page, then try again");
+      return resp.text().then(function (body) {
+        if (resp.ok) return body;
+        var message = "HTTP " + resp.status;
+        try { message = JSON.parse(body).error || message; } catch (e) { /* not JSON */ }
+        throw new Error(message);
+      });
+    }).catch(function (err) {
+      button.disabled = false;
+      error.textContent = "Failed: " + err.message;
+      throw err;
+    });
+  }
+
+  function scrub(form) {
+    // Both headers always, empty lists included: their presence tells the server that
+    // the own words were checked again.
+    var headers = entryHeaders();
+    headers["X-Redact-Terms"] = headers["X-Redact-Terms"] || b64Json([]);
+    headers["X-Redact-Patterns"] = headers["X-Redact-Patterns"] || b64Json([]);
+    var part = form.closest(".redact-leakpart");
+    postForm(form, headers).then(function (html) {
+      var box = document.createElement("div");
+      box.innerHTML = html; // the server's template, which escapes every value
+      var next = box.firstElementChild;
+      var item = part.closest(".redact-result");
+      part.replaceWith(next);
+      if (item) item.classList.toggle("redact-result-leaky", next.hasAttribute("data-leaky"));
+    }, function () {});
+  }
+
+  function removeLog(form) {
+    var name = form.elements.file.value;
+    var row = form.closest("#redact-case-logs li");
+    var item = row || form.closest(".redact-result");
+    postForm(form, {}).then(function () {
+      if (row) { row.remove(); return; }
+      item.textContent = "Deleted " + name + ".";
+      item.removeAttribute("data-agent-path");
+      item.classList.remove("redact-result-leaky");
+    }, function () {});
+  }
+
+  document.addEventListener("submit", function (e) {
+    var form = e.target;
+    if (form.classList.contains("redact-scrub-form")) { e.preventDefault(); scrub(form); }
+    else if (form.classList.contains("redact-delete-form")) { e.preventDefault(); removeLog(form); }
+  });
+
   // ---- upload (dropped files and pasted text) -----------------------------------------
 
   function uploadOne(file, profile) {
@@ -385,6 +449,7 @@
   var outWarning = document.getElementById("redact-preview-warning");
   var outLeak = document.getElementById("redact-preview-leak");
   var outText = document.getElementById("redact-preview-text");
+  var outLists = document.getElementById("redact-preview-lists");
   var copyButton = document.getElementById("redact-copy-btn");
 
   if (navigator.clipboard && navigator.clipboard.readText) {
@@ -401,6 +466,7 @@
     pasteText.value = "";
     out.hidden = true;
     outText.value = "";
+    outLists.textContent = "";
   });
 
   function needText() {
@@ -441,6 +507,7 @@
     outWarning.textContent = "";
     outLeak.textContent = "";
     outLeak.className = "";
+    outLists.textContent = "";
     if (!r.ok) {
       outStatus.textContent = "Failed: " + (r.data.error || r.status);
       outText.value = "";
@@ -467,9 +534,67 @@
       outLeak.className = "redact-leak-ok";
       outLeak.textContent = "Leak check: clean.";
     }
+    showLists(d);
     outText.value = d.text;
     copyButton.disabled = false;
     copyButton.textContent = "Copy";
+  }
+
+  // The redacted words and flagged strings. textContent only: these are raw log text.
+  function el(tag, text) {
+    var node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function listBlock(summary, items, omitted, open) {
+    var details = el("details");
+    details.open = open;
+    details.appendChild(summary);
+    var ul = el("ul");
+    items.forEach(function (parts) {
+      var li = el("li");
+      parts.forEach(function (p) {
+        li.appendChild(typeof p === "string" ? document.createTextNode(p) : p);
+      });
+      ul.appendChild(li);
+    });
+    details.appendChild(ul);
+    if (omitted) details.appendChild(el("p", "\u2026 and " + omitted + " more not listed."));
+    return details;
+  }
+
+  function showLists(d) {
+    var leaks = d.leaks || [];
+    if (leaks.length) {
+      outLists.appendChild(listBlock(el("summary", "Flagged strings"), leaks.map(function (h) {
+        return ["line " + h.line + ", " + h.kind + ": ", el("code", h.value)];
+      }), d.leaks_omitted, true));
+    }
+    var redacted = d.redacted || [];
+    if (!redacted.length) return;
+    outLists.appendChild(el("p", "Redacted words"));
+    // The server's stats order: most frequent kind first.
+    var total = function (kind) { return d.stats[kind] || 0; };
+    var kinds = [];
+    var byKind = new Map();
+    redacted.forEach(function (e) {
+      if (!byKind.has(e.kind)) { byKind.set(e.kind, []); kinds.push(e.kind); }
+      byKind.get(e.kind).push(e);
+    });
+    kinds.sort(function (a, b) { return total(b) - total(a); });
+    kinds.forEach(function (kind) {
+      var list = byKind.get(kind);
+      var summary = el("summary");
+      summary.appendChild(el("code", kind));
+      summary.appendChild(document.createTextNode(" (" + list.length + ")"));
+      outLists.appendChild(listBlock(summary, list.map(function (e) {
+        return [el("code", e.value), " \u2192 ", el("code", e.placeholder), " \u00d7" + e.count];
+      }), 0, false));
+    });
+    if (d.redacted_omitted) {
+      outLists.appendChild(el("p", "\u2026 and " + d.redacted_omitted + " more values not listed."));
+    }
   }
 
   copyButton.addEventListener("click", function () {

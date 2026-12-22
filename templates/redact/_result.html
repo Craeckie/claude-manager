@@ -32,15 +32,30 @@
     </ul>
   </details>
   {% endif %}
-  {% if result.leak_hits %}
-  <p class="redact-leak-warning">
-    <strong>Leak check found possible unredacted material:</strong>
-    {% for kind, n in result.leak_hits.items %}{{ kind }}: {{ n }}{% if not forloop.last %}, {% endif %}{% endfor %}.
-    Review the file before sharing it.
-  </p>
-  {% else %}
-  <p class="redact-leak-ok">Leak check: clean.</p>
+  {% comment %}
+    Upload clients may scrape the tally above and the leak line in _leaks.html: keep them,
+    and put anything new after them.
+  {% endcomment %}
+  {% include "redact/_leaks.html" with leak=result.leak %}
+  {% if result.redacted_groups %}
+  <div class="redact-words">
+    <p>Redacted words</p>
+    {% for group in result.redacted_groups %}
+    <details>
+      <summary><code>{{ group.kind }}</code> ({{ group.entries|length }})</summary>
+      <ul>
+        {% for e in group.entries %}
+        <li><code>{{ e.value }}</code> &rarr; <code>{{ e.placeholder }}</code> &times;{{ e.count }}</li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endfor %}
+    {% if result.redacted_omitted %}
+    <p class="redact-hint">&hellip; and {{ result.redacted_omitted }} more value{{ result.redacted_omitted|pluralize }} not listed.</p>
+    {% endif %}
+  </div>
   {% endif %}
+  {% include "redact/_delete.html" with case=result.case filename=result.filename %}
   {% if result.preview %}
   <details class="redact-preview" open>
     <summary>Preview (first {{ result.preview|length }} line{{ result.preview|length|pluralize }})</summary>

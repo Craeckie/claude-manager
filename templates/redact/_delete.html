@@ -1,0 +1,11 @@
+{% comment %}Delete a saved log: the <details> is the confirm step, so it works without JS.{% endcomment %}
+<details class="redact-delete">
+  <summary>Delete log</summary>
+  <form method="post" action="{% url 'redact:delete' %}" class="redact-delete-form">
+    {% csrf_token %}
+    <input type="hidden" name="case" value="{{ case }}">
+    <input type="hidden" name="file" value="{{ filename }}">
+    <button type="submit">Yes, delete {{ filename }}</button>
+    <span class="redact-action-error" role="alert"></span>
+  </form>
+</details>

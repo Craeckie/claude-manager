@@ -726,6 +726,10 @@ def read_entry_file(path: Path) -> list[str]:
     return [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
 
+# How many distinct redacted values a Redactor remembers for the caller to show.
+MAX_LISTED_VALUES = 2000
+
+
 class Redactor:
     def __init__(
         self,
@@ -755,6 +759,11 @@ class Redactor:
         self.keep_tailscale_ips = keep_tailscale_ips
         self.keep_tailnet_domains = keep_tailnet_domains
         self.stats: Counter[str] = Counter()
+        # What was replaced, (kind, original text) -> [placeholder, count], so a web
+        # screen can show it to the person who sent the log. Memory only: these are
+        # the raw values, so never write or log them.
+        self.values: dict[tuple[str, str], list] = {}
+        self._unlisted: set[int] = set()
 
         def scoped(pat: str) -> str:
             # Global flags are only legal at the start of a combined pattern,
@@ -788,10 +797,25 @@ class Redactor:
 
     # -- placeholder construction ------------------------------------------
 
-    def token(self, kind: str, value: str, width: int = 6) -> str:
+    def token(self, kind: str, value: str, width: int = 6, shown: str | None = None) -> str:
+        """The placeholder for `value`, counted in `stats` and remembered in `values`
+        under `shown` (the text as it stood in the log) when that differs."""
         digest = hmac.new(self.salt, value.encode("utf-8", "replace"), blake2b).hexdigest()
+        placeholder = f"[{kind.upper()}-{digest[:width]}]"
         self.stats[kind] += 1
-        return f"[{kind.upper()}-{digest[:width]}]"
+        key = (kind, value if shown is None else shown)
+        if (seen := self.values.get(key)) is not None:
+            seen[1] += 1
+        elif len(self.values) < MAX_LISTED_VALUES:
+            self.values[key] = [placeholder, 1]
+        else:
+            self._unlisted.add(hash(key))
+        return placeholder
+
+    @property
+    def unlisted_values(self) -> int:
+        """Distinct values replaced but left out of `values` because it was full."""
+        return len(self._unlisted)
 
     # -- per-match handling -------------------------------------------------
 
@@ -843,7 +867,7 @@ class Redactor:
 
         if kind == "term":
             # A pattern that matched nothing (a lookahead alone) has nothing to replace.
-            return self.token("term", self._term_value(raw)) if raw else raw
+            return self.token("term", self._term_value(raw), shown=raw) if raw else raw
 
         if kind in ("ipv4", "ipv6"):
             return self._ip(raw)

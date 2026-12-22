@@ -16,6 +16,12 @@ one thing a log-redaction feature must never do):
 - POST /redact/paste/   — JS-off fallback. An ordinary urlencoded POST (a
   <textarea>), bounded by DATA_UPLOAD_MAX_MEMORY_SIZE (16 MB, already raised
   for the screenshot-upload path) rather than the multipart temp-file path.
+- POST /redact/scrub/ and /redact/delete/ — fix or remove a saved log.
+
+upload, preview, paste and scrub answer with the original strings (what was
+replaced, what the leak check flagged). Those go in the response to whoever sent
+them and nowhere else: not the saved log, the stats file, the state dir or a log
+line. Such responses are `no-store`.
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ import binascii
 import itertools
 import json
 import os
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -32,10 +39,12 @@ from django.conf import settings
 from django.core.exceptions import SuspiciousFileOperation
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import render
+from django.utils.cache import patch_vary_headers
+from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_GET, require_POST
 
-from . import logcat, paths, state
-from .engine import CustomEntryError, Redactor, leak_check, redact_stream
+from . import logcat, paths, scrub, state
+from .engine import CustomEntryError, LeakList, Redactor, leak_check, redact_stream
 from .log_redact import MAX_CUSTOM_ENTRIES, PROFILES, compile_custom, looks_like_build_log
 
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
@@ -251,20 +260,45 @@ def _write_stats(stats_path, stats, leak_hits, line_count, logfilter=None, profi
         # Counts only: the entries themselves are never written down.
         lines.append(f"custom entries: {custom[0]} terms, {custom[1]} patterns")
     lines.append(f"{line_count} lines scrubbed")
-    if leak_hits:
-        lines.append("LEAK CHECK — unredacted matches found:")
-        for kind, n in leak_hits.most_common():
-            lines.append(f"  {kind:<16} {n}")
-    else:
-        lines.append("leak check: clean")
+    lines += _leak_section(leak_hits)
+    stats_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _leak_section(leak_hits, own_words_checked=True):
+    """The last lines of a stats file."""
+    note = "" if own_words_checked else " (own words not re-checked)"
+    if not leak_hits:
+        return ["leak check: clean" + note]
+    lines = [f"LEAK CHECK — unredacted matches found{note}:"]
+    for kind, n in leak_hits.most_common():
+        lines.append(f"  {kind:<16} {n}")
+    return lines
+
+
+def _update_stats(stats_path, replaced, leak_hits, own_words_checked):
+    """After a manual scrub: keep the upload's tally, format and profile lines,
+    add to the manual count and replace the leak-check section."""
+    if stats_path.is_symlink():
+        return
+    old = stats_path.read_text(encoding="utf-8").splitlines() if stats_path.exists() else []
+    lines = []
+    for line in old:
+        if line.startswith(("LEAK CHECK", "leak check:")):
+            break
+        if m := re.fullmatch(r"manual replacements: (\d+)", line):
+            replaced += int(m.group(1))
+        else:
+            lines.append(line)
+    lines.append(f"manual replacements: {replaced}")
+    lines += _leak_section(leak_hits, own_words_checked)
     stats_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 class _Run:
     """One redaction pass over a stream: the redactor, the logcat filter and the
     leak check, shared by the upload paths (which write the lines to a case) and
-    the preview (which returns them). `lines()` is a generator; `line_count` and
-    `leak_hits` are complete once it is exhausted."""
+    the preview (which returns them). `lines()` is a generator; `line_count`,
+    `leak_hits` and `leaks` are complete once it is exhausted."""
 
     def __init__(self, redactor, logfilter, hosts, profile, source, terms=(), patterns=()):
         self.redactor = redactor
@@ -276,6 +310,14 @@ class _Run:
         self._source = source
         self.line_count = 0
         self.leak_hits = Counter()
+        self.leaks = LeakList()
+
+    def redacted(self):
+        """What was replaced, with the original text: for the response only."""
+        return [
+            {"kind": kind, "value": value, "placeholder": placeholder, "count": count}
+            for (kind, value), (placeholder, count) in self.redactor.values.items()
+        ]
 
     def lines(self):
         # Subtraction before scrubbing: an Android logcat export is the whole
@@ -285,8 +327,49 @@ class _Run:
         # logcat.
         for scrubbed in redact_stream(self.logfilter.run(self._source), self.redactor):
             self.line_count += 1
-            self.leak_hits.update(leak_check(scrubbed, self.hosts, self.terms, self.patterns))
+            self.leaks.line = self.line_count
+            self.leak_hits.update(leak_check(
+                scrubbed, self.hosts, self.terms, self.patterns, found=self.leaks.add,
+            ))
             yield scrubbed
+
+
+def _grouped_redacted(redacted):
+    """[{kind, entries}] for the page, the most frequent kind first."""
+    kinds: dict[str, list] = {}
+    for entry in redacted:
+        kinds.setdefault(entry["kind"], []).append(entry)
+    return [
+        {"kind": kind, "entries": entries}
+        for kind, entries in sorted(
+            kinds.items(), key=lambda item: -sum(e["count"] for e in item[1])
+        )
+    ]
+
+
+def _leak_view(case_name, filename, leak_hits, leaks):
+    """What redact/_leaks.html needs: one checkbox per flagged string, with the
+    lines it was seen on."""
+    groups: dict[tuple[str, str], list[int]] = {}
+    for hit in leaks.hits:
+        lines = groups.setdefault((hit["kind"], hit["value"]), [])
+        if hit["line"] not in lines:
+            lines.append(hit["line"])
+    return {
+        "case": case_name,
+        "filename": filename,
+        "leak_hits": dict(leak_hits),
+        "groups": [
+            {"kind": kind, "value": value, "lines": lines}
+            for (kind, value), lines in groups.items()
+        ],
+        "omitted": leaks.omitted,
+    }
+
+
+def _no_store(response):
+    response["Cache-Control"] = "no-store"
+    return response
 
 
 def _profile_error(profile):
@@ -390,7 +473,13 @@ def _do_redact(request, case_name, filename, hosts, read, profile="auto", terms=
         "format": "android-logcat" if logfilter.detected else "",
         "dropped": logfilter.dropped if logfilter.detected else 0,
         "warning": _filter_warning(logfilter),
+        "redacted": run.redacted(),
+        "redacted_omitted": redactor.unlisted_values,
+        "leaks": run.leaks.hits,
+        "leaks_omitted": run.leaks.omitted,
+        "leak": _leak_view(case_name, dest.name, leak_hits, run.leaks),
     }
+    result["redacted_groups"] = _grouped_redacted(result["redacted"])
     return dest, result, 200
 
 
@@ -406,12 +495,41 @@ def _agent_path(dest: Path) -> str:
     return f"{prefix}/{relative.as_posix()}" if prefix else relative.as_posix()
 
 
+# The keys of an upload's JSON answer: preview's without `text`, plus where the
+# log went. Never `path`, which is absolute.
+_UPLOAD_JSON_KEYS = (
+    "profile", "stats", "leak_hits", "line_count", "format", "warning",
+    "case", "filename", "agent_path",
+    "redacted", "redacted_omitted", "leaks", "leaks_omitted",
+)
+
+
+def _wants_json(request):
+    return "application/json" in request.headers.get("Accept", "")
+
+
 @require_POST
 def upload(request):
+    """The HTML result, or JSON for `Accept: application/json` (errors are JSON
+    either way, except "not configured", which is a page for a browser)."""
+    response = _upload(request)
+    patch_vary_headers(response, ["Accept"])
+    return response
+
+
+def _upload(request):
+    def not_configured(exc):
+        if _wants_json(request):
+            # The reason can name a server path: not for a client.
+            return JsonResponse(
+                {"error": "redaction is not configured on this server"}, status=409
+            )
+        return _not_configured(request, exc)
+
     try:
         paths.log_analysis_root()
     except paths.NotConfigured as exc:
-        return _not_configured(request, exc)
+        return not_configured(exc)
 
     # A project matches its folder, any other name is its own case, blank gets a
     # timestamp; a reserved folder is refused.
@@ -438,11 +556,13 @@ def upload(request):
     except paths.NotConfigured as exc:
         # The salt store is reached lazily, per case, so a broken REDACT_STATE_DIR
         # only surfaces here -- after the LOG_ANALYSIS_ROOT check has passed.
-        return _not_configured(request, exc)
+        return not_configured(exc)
     if status != 200:
         return JsonResponse(result, status=status)
 
-    return render(request, "redact/_result.html", {"result": result}, status=200)
+    if _wants_json(request):
+        return _no_store(JsonResponse({key: result[key] for key in _UPLOAD_JSON_KEYS}))
+    return _no_store(render(request, "redact/_result.html", {"result": result}))
 
 
 @require_POST
@@ -488,7 +608,7 @@ def preview(request):
     except UploadTooLarge:
         return JsonResponse(_too_large_error(), status=400)
 
-    return JsonResponse({
+    return _no_store(JsonResponse({
         "text": text,
         "profile": run.profile,
         "stats": dict(run.redactor.stats),
@@ -496,7 +616,11 @@ def preview(request):
         "line_count": run.line_count,
         "format": "android-logcat" if run.logfilter.detected else "",
         "warning": _filter_warning(run.logfilter),
-    })
+        "redacted": run.redacted(),
+        "redacted_omitted": run.redactor.unlisted_values,
+        "leaks": run.leaks.hits,
+        "leaks_omitted": run.leaks.omitted,
+    }))
 
 
 @require_POST
@@ -555,7 +679,117 @@ def paste(request):
     if status != 200:
         return page(case_name, status=status, error=result.get("error"))
 
-    return page(case_name, result=result)
+    return _no_store(page(case_name, result=result))
+
+
+# ---- fix or delete a saved log (idea 925) ---------------------------------------------
+
+
+def _from_script(request):
+    """redact.js wants just the part of the page to swap; a plain form gets a page."""
+    return request.headers.get("X-Requested-With") == "fetch"
+
+
+def _log_action_error(request, case_name, message, status):
+    if _from_script(request):
+        return JsonResponse({"error": message}, status=status)
+    if not (paths.is_valid_case_name(case_name) and not paths.is_reserved(case_name)):
+        case_name = ""  # nothing to list
+    return render(
+        request, "redact/index.html", _index_context(case_name, error=message), status=status
+    )
+
+
+@require_POST
+def delete_log(request):
+    """Remove a saved log and its stats file."""
+    case_name = request.POST.get("case", "")
+    filename = request.POST.get("file", "")
+    try:
+        log = paths.existing_log(case_name, filename)
+    except paths.NotConfigured as exc:
+        return _not_configured(request, exc)
+    except paths.NoSuchLog:
+        return _log_action_error(request, case_name, "no such log", 404)
+    try:
+        log.unlink()
+        paths.stats_path(log).unlink(missing_ok=True)
+    except OSError as exc:
+        return _log_action_error(request, case_name, f"could not delete: {exc.strerror}", 500)
+    if _from_script(request):
+        return JsonResponse({"deleted": filename, "case": case_name})
+    return render(
+        request, "redact/index.html",
+        _index_context(case_name, notice=f"Deleted {filename} from {case_name}."),
+    )
+
+
+def _requested_strings(request):
+    """The ticked strings plus the typed one, without duplicates. Raises
+    ValueError for anything too short to replace safely."""
+    # A form submits a line break inside a value as CRLF.
+    strings = [s.replace("\r\n", "\n") for s in request.POST.getlist("string")]
+    if extra := request.POST.get("extra", "").strip():
+        strings.append(extra)
+    if not strings:
+        raise ValueError("nothing to redact: tick a string or type one")
+    if any(len(s.strip()) < scrub.MIN_STRING for s in strings):
+        raise ValueError(f"a string to redact needs at least {scrub.MIN_STRING} characters")
+    return list(dict.fromkeys(strings))
+
+
+@require_POST
+@sensitive_post_parameters()
+def scrub_log(request):
+    """Replace exact strings in a saved log with [MANUAL-xxxxxx], then re-run the
+    leak check on it. The user's own words are checked again only when this
+    request carries them (the script sends them; a plain form cannot)."""
+    case_name = request.POST.get("case", "")
+    filename = request.POST.get("file", "")
+    try:
+        log = paths.existing_log(case_name, filename)
+        terms, patterns = _custom_entries(request)
+        strings = _requested_strings(request)
+        redactor = Redactor(salt=state.load_or_create_salt(case_name))
+        hosts = state.load_hosts(case_name)
+    except paths.NotConfigured as exc:
+        return _not_configured(request, exc)
+    except paths.NoSuchLog:
+        return _log_action_error(request, case_name, "no such log", 404)
+    except CustomHeaderError as exc:
+        return _log_action_error(request, case_name, str(exc), 400)
+    except ValueError as exc:
+        return _log_action_error(request, case_name, str(exc), 400)
+    own_words_checked = any(
+        header in request.headers for header in ("X-Redact-Terms", "X-Redact-Patterns")
+    )
+
+    leak_hits: Counter = Counter()
+    leaks = LeakList()
+
+    def check(number, line):
+        leaks.line = number
+        leak_hits.update(leak_check(line, hosts, terms, patterns, found=leaks.add))
+
+    try:
+        counts = scrub.rewrite_log(
+            log, strings, lambda value: redactor.token("manual", value), check
+        )
+        if replaced := redactor.stats["manual"]:
+            _update_stats(paths.stats_path(log), replaced, leak_hits, own_words_checked)
+    except OSError as exc:
+        return _log_action_error(request, case_name, f"could not finish the redaction: {exc.strerror}", 500)
+
+    leak = _leak_view(case_name, filename, leak_hits, leaks)
+    leak.update(
+        replaced=[{"value": value, "count": count} for value, count in counts.items()],
+        own_words_checked=own_words_checked,
+    )
+    if _from_script(request):
+        return _no_store(render(request, "redact/_leaks.html", {"leak": leak}))
+    return _no_store(render(
+        request, "redact/index.html", _index_context(case_name, scrubbed=leak)
+    ))
 
 
 # ---- synced own words (idea 789) ------------------------------------------------------

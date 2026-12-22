@@ -3265,3 +3265,352 @@ class SyncedEntriesTests(TestCase):
         script = Path(__file__).parent / "testdata" / "sync_vector_check.cjs"
         run = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
+
+
+# ---- redacted and leaked strings, deleting and fixing a saved log (idea 925) -----------
+
+
+class FoundLeaksTests(TestCase):
+    """leak_check(found=...): the part to replace, without labels or placeholders."""
+
+    def _found(self, line, **kwargs):
+        found = []
+        leak_check(line, found=lambda kind, value: found.append((kind, value)), **kwargs)
+        return found
+
+    def test_the_value_comes_without_its_label(self):
+        for line, expected in (
+            ("password=hunter2hunter", ("password", "hunter2hunter")),
+            ("Authorization: Bearer abcdef123456", ("authheader", "abcdef123456")),
+            ("subject CN=laptop-of-pat ok", ("certcn", "laptop-of-pat")),
+            ("GET /s/Ab3dEf9hIj12 200", ("sessionpath", "Ab3dEf9hIj12")),
+            ("videoId=dQw4w9WgXcQ", ("mediaid", "dQw4w9WgXcQ")),
+        ):
+            with self.subTest(line=line):
+                self.assertIn(expected, self._found(line))
+
+    def test_placeholders_and_parts_of_them_are_cut_out(self):
+        # The URL rule stops before "]", so the match ends in half a placeholder.
+        found = self._found("GET https://host.example/x?u=[USER-0a1b2c]&q=plainword")
+        self.assertEqual([v for k, v in found if k == "url"], ["https://host.example/x?u="])
+        found = self._found('To: "Pat [TERM-0a1b2c] Smith" <[USER-0a]@[DOMAIN-0b]>')
+        self.assertEqual([v for k, v in found if k == "dispname"], ["Pat", "Smith"])
+
+    def test_every_occurrence_of_a_name_in_its_own_spelling(self):
+        found = self._found("xBOX and yBox and STRASSE, straße", names=["box", "straße"])
+        self.assertEqual(
+            [v for _, v in found], ["BOX", "Box", "STRASSE", "straße"]
+        )
+        # The count stays what it was: once per name per line.
+        self.assertEqual(leak_check("xBOX and yBox", ["box"])["literal_name"], 1)
+
+    def test_json_rows_report_decoded_values(self):
+        row = json.dumps({"_msg": 'say "x" password=ab"cd', "other": "a@example.com"})
+        self.assertIn(("email", "a@example.com"), self._found(row))
+
+    def test_collecting_does_not_change_the_counts(self):
+        lines = (
+            "person@example.com from 93.184.216.34 and person@example.com",
+            "password=hunter2hunter CN=pat https://h.example/?a=1",
+            "xbox box mailbox proj-1 proj-2",
+            json.dumps({"_msg": "token Bearer abcdefabcdef1234567", "_BOOT_ID": "abc"}),
+        )
+        for line in lines:
+            with self.subTest(line=line):
+                args = (["box"], ["mailbox"], [r"proj-\d"])
+                self.assertEqual(
+                    leak_check(line, *args, found=lambda *_: None), leak_check(line, *args)
+                )
+
+
+class RedactedValuesTests(TestCase):
+    def test_values_placeholders_counts_and_matched_spelling(self):
+        red = Redactor(salt=b"s" * 32, terms=["Müller"])
+        out = red.scrub("a@example.com A@Example.com Mueller MUELLERS\n")
+        self.assertEqual(red.values[("user", "a")][1], 2)
+        for spelled in ("Mueller", "MUELLERS"):
+            placeholder, count = red.values[("term", spelled)]
+            self.assertIn(placeholder, out)
+            self.assertEqual(count, 1)
+        self.assertEqual(red.unlisted_values, 0)
+
+    def test_the_list_is_capped_and_says_how_much_it_left_out(self):
+        with mock.patch("redact.log_redact.MAX_LISTED_VALUES", 2):
+            red = Redactor(salt=b"s" * 32)
+            red.scrub("10 93.184.216.1 93.184.216.2 93.184.216.3 93.184.216.4 93.184.216.4\n")
+        self.assertEqual(len(red.values), 2)
+        self.assertEqual(red.unlisted_values, 2)
+        self.assertEqual(red.stats["ip4"], 5)
+
+
+class _SavedLogMixin:
+    def setUp(self):
+        self.log_root = _mk_tmp("logs")
+        self.state_root = _mk_tmp("state")
+        self.addCleanup(shutil.rmtree, self.log_root, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, self.state_root, ignore_errors=True)
+        override = override_settings(
+            LOG_ANALYSIS_ROOT=self.log_root, REDACT_STATE_DIR=self.state_root
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+        self.client = Client()
+
+    def _upload(self, body, query="?case=Proj", **headers):
+        return self.client.post(
+            f"/redact/upload/{query}", data=body.encode(),
+            content_type="application/octet-stream", HTTP_X_FILENAME="a.log", **headers,
+        )
+
+    def _saved(self, case="Proj"):
+        return _one_log(self.log_root, case, "a.log")
+
+    def _stats(self):
+        dest = self._saved()
+        return dest.with_name(dest.name + ".redaction-stats")
+
+
+class ListsInResponsesTests(_SavedLogMixin, TestCase):
+    """`redacted` and `leaks` in upload (HTML and JSON), preview and paste."""
+
+    # "box" is a name; "xbox" holds it mid-word, which the redactor leaves and the
+    # leak check flags.
+    BODY = (
+        "mail person@example.com from 93.184.216.34\n"
+        "my xbox says hi, password=hunter2hunter\n"
+    )
+
+    def test_upload_json(self):
+        resp = self._upload(self.BODY, "?case=Proj&hosts=box", HTTP_ACCEPT="application/json")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Cache-Control"], "no-store")
+        self.assertIn("Accept", resp["Vary"])
+        data = resp.json()
+        self.assertEqual(
+            sorted(data),
+            sorted([
+                "profile", "stats", "leak_hits", "line_count", "format", "warning", "case",
+                "filename", "agent_path", "redacted", "redacted_omitted", "leaks",
+                "leaks_omitted",
+            ]),
+        )
+        self.assertNotIn(self.log_root, resp.content.decode())
+        saved = self._saved().read_text()
+        by_value = {e["value"]: e for e in data["redacted"]}
+        for value in ("person", "example.com", "93.184.216.34", "hunter2hunter"):
+            self.assertIn(value, by_value)
+            self.assertIn(by_value[value]["placeholder"], saved)
+            self.assertNotIn(value, saved)
+            self.assertNotIn(value, self._stats().read_text())
+        self.assertEqual(by_value["person"]["count"], 1)
+        self.assertIn({"line": 2, "kind": "literal_name", "value": "box"}, data["leaks"])
+        self.assertEqual(data["leak_hits"], {"literal_name": 1})
+        self.assertNotIn("xbox", self._stats().read_text())
+        self.assertIn("password=[PASSWORD-", saved)
+
+    def test_upload_html_keeps_what_upload_clients_scrape(self):
+        resp = self._upload(self.BODY, "?case=Proj&hosts=box", HTTP_X_REDACT_TERMS=_hdr(["hi"]))
+        self.assertEqual(resp["Cache-Control"], "no-store")
+        self.assertIn("Accept", resp["Vary"])
+        self.assertTrue(resp["Content-Type"].startswith("text/html"))
+        html = resp.content.decode()
+        leak = re.search(r"unredacted material:</strong>\s*([^<]*)", html).group(1)
+        self.assertEqual(leak.split(), "literal_name: 1. Review the file before sharing it.".split())
+        self.assertEqual(re.search(r"<li>\s*term:\s*(\d+)\s*</li>", html).group(1), "1")
+        self.assertNotIn("Leak check: clean.", html)
+        self.assertIn("<code>person</code> &rarr; <code>[USER-", html)
+        self.assertIn('name="string" value="box" checked', html)
+        self.assertIn("line 2, literal_name: <code>box</code>", html)
+        self.assertIn('action="/redact/delete/"', html)
+
+    def test_preview(self):
+        resp = self.client.post(
+            "/redact/preview/?hosts=box", data=self.BODY.encode(),
+            content_type="application/octet-stream",
+        )
+        self.assertEqual(resp["Cache-Control"], "no-store")
+        data = resp.json()
+        self.assertIn("person", [e["value"] for e in data["redacted"]])
+        self.assertIn({"line": 2, "kind": "literal_name", "value": "box"}, data["leaks"])
+        self.assertEqual((data["redacted_omitted"], data["leaks_omitted"]), (0, 0))
+
+    def test_paste_without_javascript(self):
+        resp = self.client.post(
+            "/redact/paste/", {"case": "Proj", "content": self.BODY, "hosts": "box"}
+        )
+        self.assertEqual(resp["Cache-Control"], "no-store")
+        self.assertContains(resp, "<code>person</code> &rarr;")
+        self.assertContains(resp, "line 2, literal_name: <code>box</code>")
+
+    def test_markup_in_a_value_is_escaped(self):
+        resp = self._upload(
+            "see https://h.example/<script>alert(1) now\n", "?case=Proj",
+        )
+        self.assertContains(resp, "&lt;script")
+        self.assertNotContains(resp, "<script>alert")
+
+    def test_not_configured_is_json_for_a_json_client(self):
+        with override_settings(LOG_ANALYSIS_ROOT="/nonexistent/place"):
+            resp = self._upload("x\n", HTTP_ACCEPT="application/json")
+            self.assertEqual(resp.status_code, 409)
+            self.assertIn("error", resp.json())
+            self.assertNotIn("/nonexistent", resp.content.decode())
+            html = self._upload("x\n")
+            self.assertEqual(html.status_code, 409)
+            self.assertContains(html, "Not configured", status_code=409)
+
+
+class DeleteLogTests(_SavedLogMixin, TestCase):
+    def _delete(self, case, name, **headers):
+        return self.client.post("/redact/delete/", {"case": case, "file": name}, **headers)
+
+    def test_removes_the_log_and_its_stats(self):
+        self._upload("hello\n")
+        dest, stats = self._saved(), self._stats()
+        resp = self._delete("Proj", dest.name)
+        self.assertContains(resp, f"Deleted {dest.name} from Proj.")
+        self.assertFalse(dest.exists() or stats.exists())
+
+    def test_answers_the_script_with_json(self):
+        self._upload("hello\n")
+        name = self._saved().name
+        resp = self._delete("Proj", name, HTTP_X_REQUESTED_WITH="fetch")
+        self.assertEqual(resp.json(), {"deleted": name, "case": "Proj"})
+
+    def test_the_list_of_saved_logs_has_the_button(self):
+        self._upload("hello\n")
+        resp = self.client.get("/redact/?case=Proj")
+        self.assertContains(resp, f'name="file" value="{self._saved().name}"')
+
+    def test_refuses_anything_but_a_saved_log(self):
+        self._upload("hello\n")
+        dest, stats = self._saved(), self._stats()
+        logs = dest.parent
+        outside = Path(self.log_root) / "outside.txt"
+        outside.write_text("keep\n")
+        (logs / "link.log").symlink_to(outside)
+        (Path(self.log_root) / "Linked").symlink_to(dest.parent.parent)
+        for case, name in (
+            ("Proj", "../../outside.txt"), ("Proj", str(outside)), ("Proj", "link.log"),
+            ("Proj", stats.name), ("Proj", "no-such.log"), ("Proj", ""), ("Proj", ".."),
+            ("Proj", "a" * 300), ("Proj", "a\0b"), ("..", dest.name), ("", dest.name),
+            ("Linked", dest.name), ("Nope", dest.name),
+        ):
+            with self.subTest(case=case, name=name[:40]):
+                resp = self._delete(case, name, HTTP_X_REQUESTED_WITH="fetch")
+                self.assertEqual(resp.status_code, 404)
+                self.assertTrue(dest.exists() and stats.exists() and outside.exists())
+                self.assertEqual(self._delete(case, name).status_code, 404)
+
+
+class ScrubLogTests(_SavedLogMixin, TestCase):
+    BODY = "mail person@example.com\nthe codeword is bluebird, BLUEBIRD too\n"
+
+    def _scrub(self, strings, extra="", case="Proj", script=True, **headers):
+        if script:
+            headers.setdefault("HTTP_X_REQUESTED_WITH", "fetch")
+        return self.client.post(
+            "/redact/scrub/",
+            {"case": case, "file": self._saved().name, "string": strings, "extra": extra},
+            **headers,
+        )
+
+    def test_replaces_the_strings_and_keeps_placeholders(self):
+        self._upload(self.BODY)
+        before = self._saved().read_text()
+        user = re.search(r"\[USER-[0-9a-f]+\]", before).group()
+        resp = self._scrub(["bluebird", "USER"], extra="BLUEBIRD")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Cache-Control"], "no-store")
+        after = self._saved().read_text()
+        self.assertIn(user, after)  # "USER" only occurs inside a placeholder
+        self.assertNotIn("bluebird", after.lower())
+        self.assertEqual(len(re.findall(r"\[MANUAL-[0-9a-f]{6}\]", after)), 2)
+        self.assertContains(resp, "not found, nothing replaced")
+        self.assertContains(resp, "replaced 1 time", count=2)
+        self.assertEqual(self._saved().stat().st_mode & 0o777, 0o644)
+        self.assertEqual(
+            sorted(p.name for p in self._saved().parent.iterdir()),
+            sorted([self._saved().name, self._stats().name]),
+        )
+
+    def test_overlapping_strings_leave_nothing_behind(self):
+        self._upload("id zebracrossing\n")
+        self._scrub(["zebracr", "acrossing"])
+        self.assertRegex(self._saved().read_text(), r"^id \[MANUAL-[0-9a-f]{6}\]\n$")
+
+    def test_a_json_row_is_replaced_decoded(self):
+        value = 'blue "bird" \\ one'
+        row = json.dumps({"_msg": f"said {value}", "n": 1}, separators=(",", ":"))
+        self._upload(row + "\nplain blue line\n")
+        resp = self._scrub([value])
+        self.assertContains(resp, "replaced 1 time")
+        first, second = self._saved().read_text().splitlines()
+        self.assertRegex(json.loads(first)["_msg"], r"^said \[MANUAL-[0-9a-f]{6}\]$")
+        self.assertEqual(second, "plain blue line")
+
+    def test_rechecks_with_the_own_words_that_are_sent(self):
+        self._upload(self.BODY)
+        resp = self._scrub(["mail"], HTTP_X_REDACT_TERMS=_hdr(["bluebird"]))
+        self.assertContains(resp, "custom_term: 2")
+        self.assertContains(resp, 'value="bluebird"')
+        self.assertNotContains(resp, "not re-checked")
+        self.assertIn("custom_term", self._stats().read_text())
+
+    def test_without_the_headers_own_words_are_not_rechecked(self):
+        self._upload(self.BODY)
+        resp = self._scrub(["mail"], script=False)
+        self.assertContains(resp, "Leak check: clean, own words not re-checked.")
+        self.assertNotContains(resp, "Leak check: clean.")
+        self.assertIn(
+            "leak check: clean (own words not re-checked)", self._stats().read_text()
+        )
+        sent = self._scrub(["codeword"], HTTP_X_REDACT_TERMS=_hdr([]))
+        self.assertContains(sent, "Leak check: clean.")
+
+    def test_the_rest_of_the_stats_file_stays(self):
+        self._upload(self.BODY, "?case=Proj&profile=build")
+        before = self._stats().read_text().splitlines()
+        sent = {"HTTP_X_REDACT_TERMS": _hdr([])}  # as the script does
+        self._scrub(["mail"], **sent)
+        self._scrub(["codeword"], **sent)
+        after = self._stats().read_text().splitlines()
+        cut = before.index("leak check: clean")
+        self.assertIn("profile: build", before)
+        self.assertEqual(after[:cut], before[:cut])
+        self.assertEqual(after[cut:], ["manual replacements: 2", "leak check: clean"])
+
+    def test_nothing_found_leaves_the_file_alone(self):
+        self._upload(self.BODY)
+        inode, stats = self._saved().stat().st_ino, self._stats().read_text()
+        resp = self._scrub(["absent-word"])
+        self.assertContains(resp, "not found, nothing replaced")
+        self.assertEqual(self._saved().stat().st_ino, inode)
+        self.assertEqual(self._stats().read_text(), stats)
+
+    def test_the_strings_are_written_nowhere(self):
+        self._upload(self.BODY)
+        self._scrub(["bluebird"], extra="BLUEBIRD")
+        for root in (self.log_root, self.state_root):
+            for path in Path(root).rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(b"bluebird", path.read_bytes().lower(), path.name)
+
+    def test_refuses_short_or_no_strings_and_unknown_logs(self):
+        self._upload(self.BODY)
+        before = self._saved().read_text()
+        for strings, extra in (([""], ""), (["a"], ""), ([], ""), (["mail"], "x")):
+            with self.subTest(strings=strings, extra=extra):
+                resp = self._scrub(strings, extra=extra)
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("error", resp.json())
+        self.assertEqual(self._scrub(["mail"], case="Nope").status_code, 404)
+        self.assertEqual(self._scrub(["a"], script=False).status_code, 400)
+        self.assertEqual(self._saved().read_text(), before)
+
+    def test_needs_post_and_a_csrf_token(self):
+        for url in ("/redact/scrub/", "/redact/delete/"):
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 405)
+                strict = Client(enforce_csrf_checks=True)
+                self.assertEqual(strict.post(url, {}).status_code, 403)

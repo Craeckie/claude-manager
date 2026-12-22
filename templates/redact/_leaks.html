@@ -1,0 +1,50 @@
+{% comment %}
+  The leak part of a saved log's result: the check's verdict, what a manual redaction did,
+  and the form to redact more. redact.js swaps this whole block for the answer of /redact/scrub/.
+  Upload clients may scrape the text after "unredacted material:</strong>", which therefore
+  holds counts only, never a leaked string.
+{% endcomment %}
+<div class="redact-leakpart"{% if leak.leak_hits %} data-leaky{% endif %}>
+  {% if leak.replaced %}
+  <ul class="redact-replaced">
+    {% for r in leak.replaced %}
+    <li{% if not r.count %} class="redact-replaced-none"{% endif %}><code>{{ r.value }}</code>:
+      {% if r.count %}replaced {{ r.count }} time{{ r.count|pluralize }}{% else %}<strong>not found, nothing replaced</strong>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if leak.leak_hits %}
+  <p class="redact-leak-warning">
+    <strong>Leak check found possible unredacted material:</strong>
+    {% for kind, n in leak.leak_hits.items %}{{ kind }}: {{ n }}{% if not forloop.last %}, {% endif %}{% endfor %}.
+    Review the file before sharing it.{% if leak.replaced and not leak.own_words_checked %} Own words not re-checked.{% endif %}
+  </p>
+  {% elif leak.replaced and not leak.own_words_checked %}
+  <p class="redact-leak-ok">Leak check: clean, own words not re-checked.</p>
+  {% else %}
+  <p class="redact-leak-ok">Leak check: clean.</p>
+  {% endif %}
+  <details class="redact-fix"{% if leak.groups %} open{% endif %}>
+    <summary>{% if leak.groups %}Flagged strings{% else %}Redact a missed word{% endif %}</summary>
+    <form method="post" action="{% url 'redact:scrub' %}" class="redact-scrub-form">
+      {% csrf_token %}
+      <input type="hidden" name="case" value="{{ leak.case }}">
+      <input type="hidden" name="file" value="{{ leak.filename }}">
+      {% if leak.groups %}
+      <ul class="redact-flagged">
+        {% for g in leak.groups %}
+        <li><label><input type="checkbox" name="string" value="{{ g.value }}" checked>
+          <span>line {{ g.lines|join:", " }}, {{ g.kind }}: <code>{{ g.value }}</code></span></label></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if leak.omitted %}
+      <p class="redact-hint">&hellip; and {{ leak.omitted }} more hit{{ leak.omitted|pluralize }} not listed.</p>
+      {% endif %}
+      <label class="redact-extra">Another word the check missed (exact text, case matters)
+        <input type="text" name="extra" autocomplete="off" spellcheck="false"></label>
+      <button type="submit">Redact these</button>
+      <span class="redact-action-error" role="alert"></span>
+    </form>
+  </details>
+</div>

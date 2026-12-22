@@ -25,6 +25,15 @@
 {% if error %}
 <div class="redact-panel redact-panel-error">{{ error }}</div>
 {% endif %}
+{% if notice %}
+<div class="redact-panel" role="status">{{ notice }}</div>
+{% endif %}
+{% if scrubbed %}
+<section class="redact-result">
+  <p>Manual redaction of <code>{{ scrubbed.filename }}</code> in <strong>{{ scrubbed.case }}</strong>:</p>
+  {% include "redact/_leaks.html" with leak=scrubbed %}
+</section>
+{% endif %}
 
 <form method="get" class="redact-case-picker" id="redact-case-load">
   <label for="redact-case-select">Case</label>
@@ -61,7 +70,8 @@
   <ol>
     {% for log in selected_logs %}
     <li><time datetime="{{ log.time|date:"c" }}">{{ log.time|date:"Y-m-d H:i:s" }}</time>
-        <code>{{ log.name }}</code></li>
+        <code>{{ log.name }}</code>
+        {% include "redact/_delete.html" with case=selected_case filename=log.name %}</li>
     {% endfor %}
   </ol>
 </section>
@@ -136,6 +146,7 @@
       <p id="redact-preview-status"></p>
       <p class="redact-warning" id="redact-preview-warning" role="alert"></p>
       <p id="redact-preview-leak"></p>
+      <div class="redact-words" id="redact-preview-lists"></div>
       <textarea id="redact-preview-text" rows="12" readonly spellcheck="false"
                 aria-label="Redacted text"></textarea>
       <p><button type="button" id="redact-copy-btn" disabled>Copy</button></p>

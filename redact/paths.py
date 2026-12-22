@@ -51,6 +51,13 @@ class ReservedCaseName(ValueError):
     """The name belongs to a LOG_ANALYSIS_ROOT folder that is not a case."""
 
 
+class NoSuchLog(Exception):
+    """Not the name of a saved log that may be changed or deleted."""
+
+
+STATS_SUFFIX = ".redaction-stats"
+
+
 def log_analysis_root():
     configured = getattr(settings, "LOG_ANALYSIS_ROOT", None)
     if not configured:
@@ -197,7 +204,7 @@ def case_logs(case_name: str) -> list[dict]:
     entries = [
         {"name": p.name, "time": file_time(p)}
         for p in logs.iterdir()
-        if p.is_file() and not p.name.endswith(".redaction-stats")
+        if p.is_file() and not p.name.endswith(STATS_SUFFIX)
     ]
     return sorted(entries, key=lambda e: (e["time"], e["name"]), reverse=True)
 
@@ -258,6 +265,38 @@ def logs_dir(case_name: str, create: bool = False):
     if create:
         d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def stats_path(log: Path) -> Path:
+    return log.with_name(log.name + STATS_SUFFIX)
+
+
+def existing_log(case_name: str, filename: str) -> Path:
+    """The saved log `filename` of a case, for deleting or editing it. Only a
+    regular file directly in that case's logs/: no path in the name, no symlink
+    anywhere below the root, no stats file. Raises NoSuchLog otherwise."""
+    root = log_analysis_root()
+    if (
+        not is_valid_case_name(case_name)
+        or is_reserved(case_name)
+        or filename in ("", ".", "..")
+        or "\0" in filename
+        or Path(filename).name != filename
+        or filename.endswith(STATS_SUFFIX)
+    ):
+        raise NoSuchLog()
+    path = root / case_name / "logs" / filename
+    try:
+        ok = (
+            not path.is_symlink()
+            and path.is_file()
+            and path.resolve().parent == root.resolve() / case_name / "logs"
+        )
+    except OSError:  # e.g. a name too long for the filesystem
+        ok = False
+    if not ok:
+        raise NoSuchLog()
+    return path
 
 
 def destination_path(
