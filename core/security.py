@@ -2,6 +2,7 @@ from pathlib import PurePosixPath
 
 from django.http import HttpResponse
 from django.utils.html import escape
+from django.utils.http import content_disposition_header
 
 from .models import ARTIFACT_SANDBOXED_EXTENSIONS, SANDBOXED_HTML_CSP, _render_markdown
 
@@ -45,8 +46,12 @@ def markdown_page_response(raw, name):
 def harden_media_response(response, name):
     """Headers for every response that hands back an uploaded file, whichever route
     serves it (/media/ or the artifact download view): nosniff always, so no upload is
-    ever sniffed into HTML, and the sandbox CSP when `name` is an HTML file."""
+    ever sniffed into HTML, the sandbox CSP when `name` is an HTML file, and a download
+    instead of the browser's viewer when it is a JSON file."""
     response["X-Content-Type-Options"] = "nosniff"
-    if PurePosixPath(name).suffix.lower() in ARTIFACT_SANDBOXED_EXTENSIONS:
+    path = PurePosixPath(name)
+    if path.suffix.lower() in ARTIFACT_SANDBOXED_EXTENSIONS:
         response["Content-Security-Policy"] = SANDBOXED_HTML_CSP
+    elif path.suffix.lower() == ".json":
+        response["Content-Disposition"] = content_disposition_header(True, path.name)
     return response

@@ -1638,6 +1638,18 @@ class ArtifactWebViewTests(TestCase):
         self.assertIn("attachment", response["Content-Disposition"])
         self.assertIn("app.apk", response["Content-Disposition"])
 
+    def test_json_artifact_is_an_attachment_on_both_routes(self):
+        artifact = Artifact.objects.create(
+            idea=self.idea,
+            content_type="application/json",
+            file=SimpleUploadedFile("export.JSON", b"{}", content_type="application/json"),
+        )
+        for url in (reverse("core:artifact_download", args=[artifact.pk]), artifact.file.url):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response["Content-Disposition"].startswith("attachment;"), url)
+            self.assertIn(artifact.filename, response["Content-Disposition"])
+
     def test_missing_artifact_download_is_404(self):
         url = reverse("core:artifact_download", args=[999999])
         response = self.client.get(url)
