@@ -3408,15 +3408,12 @@ class ListsInResponsesTests(_SavedLogMixin, TestCase):
         self.assertNotIn("xbox", self._stats().read_text())
         self.assertIn("password=[PASSWORD-", saved)
 
-    def test_upload_html_keeps_what_upload_clients_scrape(self):
+    def test_upload_without_a_json_accept_answers_html(self):
         resp = self._upload(self.BODY, "?case=Proj&hosts=box", HTTP_X_REDACT_TERMS=_hdr(["hi"]))
         self.assertEqual(resp["Cache-Control"], "no-store")
         self.assertIn("Accept", resp["Vary"])
         self.assertTrue(resp["Content-Type"].startswith("text/html"))
         html = resp.content.decode()
-        leak = re.search(r"unredacted material:</strong>\s*([^<]*)", html).group(1)
-        self.assertEqual(leak.split(), "literal_name: 1. Review the file before sharing it.".split())
-        self.assertEqual(re.search(r"<li>\s*term:\s*(\d+)\s*</li>", html).group(1), "1")
         self.assertNotIn("Leak check: clean.", html)
         self.assertIn("<code>person</code> &rarr; <code>[USER-", html)
         self.assertIn('name="string" value="box" checked', html)

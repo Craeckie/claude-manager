@@ -32,10 +32,6 @@
     </ul>
   </details>
   {% endif %}
-  {% comment %}
-    Upload clients may scrape the tally above and the leak line in _leaks.html: keep them,
-    and put anything new after them.
-  {% endcomment %}
   {% include "redact/_leaks.html" with leak=result.leak %}
   {% if result.redacted_groups %}
   <div class="redact-words">
