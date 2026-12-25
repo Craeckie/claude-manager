@@ -1,11 +1,12 @@
 {% comment %}
   One recurring task (#836), on /recurring/ and on its project's page. Plain forms and
-  links only: the Run button posts and lands on the new run's idea page.
+  links only: the Run button posts and lands on the new run's idea page. The id button
+  copies "run R8", not "R8": Claude Code's agent view rejects prompts that short.
 {% endcomment %}
 <li class="recurring-task{% if not task.active %} recurring-paused{% endif %}" id="recurring-{{ task.pk }}">
   <div class="recurring-head">
-    <button class="copy-btn idea-number" type="button" data-copy-text="{{ task.label }}"
-            title="Copy the task's id; tell Claude &quot;run {{ task.label }}&quot;">{{ task.label }}</button>
+    <button class="copy-btn idea-number" type="button" data-copy-text="run {{ task.label }}"
+            title="Copy &quot;run {{ task.label }}&quot; as a prompt for Claude">{{ task.label }}</button>
     <strong class="recurring-title">{{ task.title }}</strong>
     {% if show_project %}
     <a class="idea-project" href="{% url 'core:project_detail' task.project.folder %}">{{ task.project.name }}</a>

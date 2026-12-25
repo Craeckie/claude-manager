@@ -307,6 +307,7 @@ class RecurringPageTests(TestCase):
         self.assertIn(f'id="recurring-{due.pk}"', html)
         self.assertIn(reverse("core:recurring_run", args=[quiet.pk]), html)
         self.assertIn(f"R{paused.pk}", html)
+        self.assertIn(f'data-copy-text="run R{due.pk}"', html)
 
     def test_run_redirects_to_new_idea_and_then_to_open_run(self):
         task = make_task(self.project)
