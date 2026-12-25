@@ -17,6 +17,7 @@
 </form>
 
 <p class="page-actions">
+  <a class="waiting-link" href="{% url 'core:home' %}?{% if show_closed %}closed=1&amp;{% endif %}q={{ waiting_query|urlencode:'' }}">Waiting for you</a>
   {% if show_closed %}
   <a class="closed-toggle" href="{% url 'core:home' %}{% if q %}?q={{ q|urlencode }}{% endif %}">Hide closed</a>
   {% else %}

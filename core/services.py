@@ -206,6 +206,8 @@ def idea_to_row(idea):
         "status": idea.status,
         "has_plan": bool(idea.plan.strip()),
         "has_report": bool(idea.report.strip()),
+        "waiting_for": idea.waiting_for,
+        "updated_at": idea.updated_at.isoformat(),
         "goal": goal,
     }
 
@@ -228,6 +230,7 @@ def idea_to_dict(idea, include_prompt=True):
         "review": idea.review,
         "commits": idea.commits,
         "needs_verification": idea.needs_verification,
+        "waiting_for": idea.waiting_for,
         "recurring_id": idea.recurring_id,
         "status": idea.status,
         "status_display": idea.get_status_display(),
@@ -398,7 +401,7 @@ def _commit_matches(stored, query):
     return stored == query or stored.startswith(query) or query.startswith(stored)
 
 
-IDEA_SEARCH_FIELDS = ("title", "goal", "context", "notes", "plan", "report", "review")
+IDEA_SEARCH_FIELDS = ("title", "goal", "context", "notes", "plan", "report", "review", "waiting_for")
 
 
 def _search_ideas(qs, q):

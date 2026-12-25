@@ -35,7 +35,10 @@ _source = contextvars.ContextVar("activity_source", default=None)
 
 # What counts as a change worth showing. Project.git_* is excluded on purpose: a git
 # status sync rewrites it on every project and is not anybody's action.
-IDEA_FIELDS = ("project", "title", "kind", "goal", "context", "notes", "plan", "report", "review", "commits")
+IDEA_FIELDS = (
+    "project", "title", "kind", "goal", "context", "notes", "plan", "report", "review", "commits",
+    "waiting_for",
+)
 PROJECT_FIELDS = ("name", "folder", "description")
 
 GROUP_WINDOW_MINUTES = 15
@@ -246,7 +249,7 @@ def _file_deleted(sender, instance, **kwargs):
 
 # --------------------------------------------------------------------------- grouping
 
-_FIELD_LABELS = {"kind": "type"}
+_FIELD_LABELS = {"kind": "type", "waiting_for": "waiting for"}
 
 _FILE_NOUNS = {
     Event.Action.SCREENSHOT_ADDED: ("screenshot", "added"),
@@ -324,7 +327,7 @@ class Group:
             elif key == "moved":
                 summary.extend(f"moved {detail}" for detail in values)
             elif key == "status":
-                summary.append(" → ".join(values))
+                summary.append(" → ".join(v.replace("_", " ") for v in values))
             else:
                 noun, verb = _FILE_NOUNS[key]
                 count = len(values)

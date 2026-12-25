@@ -491,7 +491,7 @@ class NeedsVerificationTests(TestCase):
 
     def test_planned_without_verification_offers_done_not_verify(self):
         targets = [t["target"] for t in services.get_idea(self._planned(False).pk)["allowed_transitions"]]
-        self.assertEqual(targets, ["implemented", "abandoned"])
+        self.assertEqual(targets, ["in_progress", "implemented", "abandoned"])
 
     def test_verify_target_closes_an_idea_without_verification(self):
         # Agents are told to transition to verify; that must still work, and land on

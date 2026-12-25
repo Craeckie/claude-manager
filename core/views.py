@@ -192,8 +192,10 @@ def _project_board(show_closed):
     return list(project_qs.prefetch_related(Prefetch("ideas", queryset=idea_qs, to_attr="visible_ideas")))
 
 
-# The Ideas view's sections, in page order: the ones waiting on the user first.
-IDEA_SECTIONS = [Idea.Status.VERIFY, Idea.Status.PLANNED, Idea.Status.NEW]
+# The Ideas view's sections, in page order: the ones furthest along first.
+IDEA_SECTIONS = [Idea.Status.VERIFY, Idea.Status.IN_PROGRESS, Idea.Status.PLANNED, Idea.Status.NEW]
+# What the "Waiting for you" link puts into the filter box (Idea.filter_waiting).
+WAITING_FOR_YOU_QUERY = "waiting for you:"
 CLOSED_IDEA_SECTIONS = [Idea.Status.IMPLEMENTED, Idea.Status.ABANDONED]
 
 
@@ -275,7 +277,7 @@ def _board_context(page, changes_query, insert):
 
 def home(request):
     """The Ideas view (#384): every open idea across projects, in status sections
-    (Verify, Planned, New), newest first in each; ?closed=1 adds the closed ones.
+    (Verify, In progress, Planned, New), newest first in each; ?closed=1 adds the closed ones.
 
     The filter box hides cards client-side; `matches` makes a JS-off ?q= render the
     same thing. Cards are lazy, as everywhere a list of them is shown (#269).
@@ -285,7 +287,8 @@ def home(request):
     statuses = _idea_board_statuses(page)
     ideas = _idea_board(page)
     for idea in ideas:
-        idea.matches = _idea_matches(idea, query, f"#{idea.pk} {idea.title} {idea.project.name} {idea.project.folder}")
+        text = f"#{idea.pk} {idea.title} {idea.project.name} {idea.project.folder} {idea.filter_waiting}"
+        idea.matches = _idea_matches(idea, query, text)
     sections = []
     for status in statuses:
         members = [idea for idea in ideas if idea.status == status]
@@ -297,6 +300,7 @@ def home(request):
         })
     context = {
         "page_title": "Ideas",
+        "waiting_query": WAITING_FOR_YOU_QUERY,
         "sections": sections,
         "q": query,
         **_no_match_context(query),
@@ -449,7 +453,7 @@ def project_detail(request, ref):
     query = request.GET.get("q", "").strip()
     ideas = _project_ideas(project, page)
     for idea in ideas:
-        idea.matches = _idea_matches(idea, query, f"#{idea.pk} {idea.title} {idea.goal}")
+        idea.matches = _idea_matches(idea, query, f"#{idea.pk} {idea.title} {idea.goal} {idea.filter_waiting}")
     project.visible_ideas = ideas
     context = {
         "project": project,
@@ -563,9 +567,9 @@ def idea_body(request, pk):
     """Everything below a card's header row, for the lazy stand-in in _idea.html."""
     idea = get_object_or_404(Idea.objects.prefetch_related("screenshots", "artifacts"), pk=pk)
     context = {"idea": idea, **Page.from_request(request).context()}
-    # Planned and verify ideas lead with their plan or report; the rest get the default layout.
-    leads = idea.status in (Idea.Status.PLANNED, Idea.Status.VERIFY)
-    template = "core/_idea_main.html" if leads else "core/_idea_default_body.html"
+    # Planned, in progress and verify ideas lead with their plan or report; the rest
+    # get the default layout.
+    template = "core/_idea_main.html" if idea.has_work_to_show else "core/_idea_default_body.html"
     return render(request, template, context)
 
 

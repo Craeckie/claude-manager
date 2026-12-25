@@ -61,7 +61,16 @@ IDEA_TARGET_ARG = _status_enum(
     "add_screenshot, and call this with target \"verify\" -- never \"implemented\" "
     "directly, since moving to implemented is the user's own move after checking the "
     "work. On an idea whose needs_verification is false, \"verify\" closes it as "
-    "\"implemented\" straight away.",
+    "\"implemented\" straight away. \"in_progress\" is what you set when you start "
+    "implementing; \"planned\" pauses or reopens.",
+)
+
+# Said by get_idea and transition_idea alike: without it the status stays unused.
+START_INSTRUCTION = (
+    "When you start implementing an idea (after the user's OK, where one is needed), "
+    "first call transition_idea with target \"in_progress\" (legal from planned; move "
+    "a new idea to planned first), so the board and other sessions see it is being "
+    "worked on. If you leave it unfinished, move it back to \"planned\"."
 )
 
 PROJECT_REF_ARG = {
@@ -230,9 +239,10 @@ TOOLS = [
             "produced it -- its goal, plan and report -- before starting a regression "
             "fix. Use q to search past ideas by topic before re-deriving a lesson: "
             "every word must appear, each in any of title, goal, context, notes, "
-            "plan, report or review (case-insensitive). Returns compact rows (id, "
+            "plan, report, review or waiting_for (case-insensitive). Returns compact rows (id, "
             "project_folder, project_name, title, "
-            "kind, status, has_plan, has_report, and goal cut to 160 characters) -- "
+            "kind, status, has_plan, has_report, waiting_for, updated_at, and goal cut to "
+            "160 characters) -- "
             "call get_idea for an idea's full text, or pass full=true for full "
             "records, which can run to hundreds of KB for a whole project."
         ),
@@ -292,7 +302,10 @@ TOOLS = [
             f"after reading {settings.WORKSPACE_ROOT}/CLAUDE.md and <project_root_path>/CLAUDE.md if "
             "not already read this session; then work from title, kind, goal, context "
             "and notes. The record also carries allowed_transitions, the legal moves "
-            "out of its current status. An idea's `plan` field holds a step-by-step "
+            "out of its current status. "
+            + START_INSTRUCTION
+            + " A non-empty `waiting_for` says what the idea waits on (\"you: …\" means "
+            "the user has to act): check that before starting. An idea's `plan` field holds a step-by-step "
             "implementation plan written ahead of the work; write one there with "
             "update_idea when planning, and when one is stored: "
             + PLAN_INSTRUCTION
@@ -378,6 +391,7 @@ TOOLS = [
                 "notes": _idea_fields["notes"],
                 "plan": _idea_fields["plan"],
                 "needs_verification": _idea_fields["needs_verification"],
+                "waiting_for": _idea_fields["waiting_for"],
             },
             ["project", "title"],
         ),
@@ -414,7 +428,11 @@ TOOLS = [
             "\"planned\" (the \"Reopen\" transition, legal from verify/implemented/"
             "abandoned) so it reappears as open work; only create a new idea with "
             "create_idea when the finding has no corresponding idea at all. Status "
-            "is not writable here -- use transition_idea. commits is the list of "
+            "is not writable here -- use transition_idea. waiting_for is one short line "
+            "on what an open idea waits on (\"you: merge PR 381\", \"upstream release "
+            "2.1\"): set it when work stops for something outside the session, start "
+            "it with \"you:\" if the user has to act, and set it to \"\" once it no "
+            "longer waits. commits is the list of "
             "hashes that implemented this idea, normally set once, after the work "
             "is committed -- it replaces the full list; commits_add adds to it. "
             "project moves the idea to another project (given as its id or folder "
@@ -440,6 +458,7 @@ TOOLS = [
                 "review": _idea_fields["review"],
                 "commits": _idea_fields["commits"],
                 "needs_verification": _idea_fields["needs_verification"],
+                "waiting_for": _idea_fields["waiting_for"],
                 **schemas.IDEA_UPDATE_OPTION_SCHEMAS,
             },
             ["idea_id"],
@@ -449,7 +468,9 @@ TOOLS = [
     {
         "name": "transition_idea",
         "description": (
-            "Move an idea to a new lifecycle status. Once implementation work for the "
+            "Move an idea to a new lifecycle status. "
+            + START_INSTRUCTION
+            + " Once implementation work for the "
             "idea is done, write its report with update_idea, attach any screenshots "
             "with add_screenshot, and call this with target \"verify\" -- never "
             "\"implemented\" directly; moving to implemented is the user's own move, "

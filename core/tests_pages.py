@@ -344,6 +344,7 @@ class IdeasViewTests(TestCase):
         return html[start:html.index(">", start)]
 
     def test_sections_in_order_verify_planned_new(self):
+        # In progress, between the first two, is covered in tests_workflow.
         html = self.page()
         self.assertIn("<h1>Ideas</h1>", html)
         self.assertLess(html.index('id="ideas-verify"'), html.index('id="ideas-planned"'))

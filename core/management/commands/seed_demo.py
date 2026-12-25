@@ -189,6 +189,22 @@ DEMO_DATA = [
                 ),
             },
             {
+                "title": "Weather warnings banner",
+                "kind": Idea.Kind.FEATURE,
+                "status": Idea.Status.IN_PROGRESS,
+                "goal": "Official warnings for the current location show above the forecast.",
+                "plan": "1. Fetch the warnings feed.\n2. Show the most severe one as a banner.",
+            },
+            {
+                "title": "Home screen widget",
+                "kind": Idea.Kind.FEATURE,
+                "status": Idea.Status.IN_PROGRESS,
+                "goal": "Today's high and low without opening the app.",
+                "plan": "1. A small widget layout.\n2. Refresh it with the forecast.",
+                "waiting_for": "you: pick one of the two layouts",
+                "idle_days": 9,
+            },
+            {
                 "title": "Rework the daily cards",
                 "kind": Idea.Kind.DESIGN,
                 "status": Idea.Status.PLANNED,
@@ -281,6 +297,7 @@ DEMO_DATA = [
             },
             {
                 "title": "Duplicate ingredients on save",
+                "waiting_for": "the next release of the form library",
                 "kind": Idea.Kind.FIX,
                 "status": Idea.Status.PLANNED,
                 "goal": "Saving an edited recipe twice doubles its ingredient rows.",
@@ -424,6 +441,7 @@ class Command(BaseCommand):
                 spec = dict(spec)
                 screenshots = spec.pop("screenshots", [])
                 artifacts = spec.pop("artifacts", [])
+                idle_days = spec.pop("idle_days", None)
                 # Status is set straight on the model on purpose: core/transitions.py
                 # governs what the UI and the API may do to a record, not what a
                 # fixture may create.
@@ -449,6 +467,11 @@ class Command(BaseCommand):
                         file=ContentFile(encoded, name=filename),
                     )
                     files += 1
+                if idle_days:
+                    # updated_at is auto_now, so the age is set after the insert.
+                    Idea.objects.filter(pk=idea.pk).update(
+                        updated_at=timezone.now() - timedelta(days=idle_days, hours=1)
+                    )
         for spec in DEMO_RECURRING:
             spec = dict(spec)
             project = Project.objects.get(folder=spec.pop("folder"))

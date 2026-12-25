@@ -29,8 +29,8 @@ class IdeaForm(forms.ModelForm):
     class Meta:
         model = Idea
         fields = [
-            "title", "priority", "kind", "needs_verification", "goal", "context", "notes", "plan",
-            "report",
+            "title", "priority", "kind", "needs_verification", "waiting_for", "goal", "context",
+            "notes", "plan", "report",
             "review", "commits",
         ]
 
@@ -85,7 +85,10 @@ class IdeaCreateForm(IdeaForm):
     # using IdeaForm directly (see services.create_idea). Unlike plan, kind and
     # needs_verification are one click each, so they belong in the add form too.
     class Meta(IdeaForm.Meta):
-        fields = ["title", "priority", "kind", "needs_verification", "goal", "context", "notes"]
+        fields = [
+            "title", "priority", "kind", "needs_verification", "goal", "context", "notes",
+            "waiting_for",
+        ]
 
 
 class ProjectForm(forms.ModelForm):

@@ -128,6 +128,11 @@ IDEA_FIELD_SCHEMAS = {
         "type": "boolean",
         "description": _help_text(Idea, "needs_verification") + " Defaults to false.",
     },
+    "waiting_for": {
+        "type": "string",
+        "maxLength": Idea._meta.get_field("waiting_for").max_length,
+        "description": _help_text(Idea, "waiting_for"),
+    },
 }
 
 # update_idea's write options (#704), shared by the MCP tool and PATCH /api/ideas/<pk>/.
@@ -334,6 +339,7 @@ IDEA_SCHEMA = {
         "review": IDEA_FIELD_SCHEMAS["review"],
         "commits": IDEA_FIELD_SCHEMAS["commits"],
         "needs_verification": IDEA_FIELD_SCHEMAS["needs_verification"],
+        "waiting_for": IDEA_FIELD_SCHEMAS["waiting_for"],
         "recurring_id": {
             "type": ["integer", "null"],
             "description": "The recurring task this idea is a run of (see get_recurring), or null.",
@@ -386,6 +392,7 @@ IDEA_SCHEMA = {
         "review",
         "commits",
         "needs_verification",
+        "waiting_for",
         "recurring_id",
         "status",
         "status_display",
@@ -502,7 +509,7 @@ RECURRING_ROW_SCHEMA = {
         "last_run_status": {"type": ["string", "null"], "enum": [*IDEA_STATUS_VALUES, None]},
         "open_run_id": {
             "type": ["integer", "null"],
-            "description": "A run still new, planned or in verify; run_recurring refuses while there is one.",
+            "description": "A run that is still open (not implemented or abandoned); run_recurring refuses while there is one.",
         },
     },
     "required": [

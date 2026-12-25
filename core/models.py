@@ -184,6 +184,9 @@ def artifact_upload_path(instance, filename):
     return f"artifacts/idea-{instance.idea_id}/{get_valid_filename(filename)}"
 
 
+# An idea left In progress without a change for this many days is marked "idle".
+IDLE_DAYS_MARKER = 7
+
 TAG_MAX_LENGTH = 40
 TAG_MAX_COUNT = 30
 _TAG_RE = re.compile(r"^[a-z0-9][a-z0-9:._+#-]*$")
@@ -368,7 +371,7 @@ class Project(models.Model):
     def open_idea_counts(self):
         """Open ideas per status, for a project row or header: [(label, n), ...].
 
-        Ordered verify → planned → new -- the ones waiting on the user first -- and
+        Ordered verify → in progress → planned → new -- the ones furthest along first -- and
         only statuses that have any. Reads the view's prefetched `visible_ideas`
         when it is there, so the Projects view stays free of a query per row.
         """
@@ -378,7 +381,7 @@ class Project(models.Model):
         counts = {}
         for idea in ideas:
             counts[idea.status] = counts.get(idea.status, 0) + 1
-        order = [Idea.Status.VERIFY, Idea.Status.PLANNED, Idea.Status.NEW]
+        order = [Idea.Status.VERIFY, Idea.Status.IN_PROGRESS, Idea.Status.PLANNED, Idea.Status.NEW]
         return [(status.label.lower(), counts[status]) for status in order if counts.get(status)]
 
     def get_commit_url(self, commit_hash):
@@ -428,6 +431,7 @@ class Idea(models.Model):
     class Status(models.TextChoices):
         NEW = "new", "New"
         PLANNED = "planned", "Planned"
+        IN_PROGRESS = "in_progress", "In progress"
         VERIFY = "verify", "Verify"
         IMPLEMENTED = "implemented", "Implemented"
         ABANDONED = "abandoned", "Abandoned"
@@ -491,6 +495,14 @@ class Idea(models.Model):
         ),
     )
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.NEW)
+    waiting_for = models.CharField(
+        max_length=200,
+        blank=True,
+        help_text=(
+            "One line naming what an open idea waits on; start it with \"you:\" if the user "
+            "has to act (\"you: merge the PR\"). Emptied when the idea is closed."
+        ),
+    )
     # Set once, by services.run_recurring: the recurring task this idea is a run of (#836).
     recurring = models.ForeignKey(
         "RecurringTask",
@@ -524,7 +536,35 @@ class Idea(models.Model):
         # ORM write as well as the forms.
         if not self.kind:
             self.kind = self.Kind.OTHER
+        # One line, and only while the idea is open: whatever closes it (web, API, MCP,
+        # admin) goes through here.
+        self.waiting_for = "" if self.is_closed else " ".join(self.waiting_for.split())
         return super().save(*args, **kwargs)
+
+    @property
+    def idle_days(self):
+        """Whole days since the last change of an In progress idea, once that reaches
+        IDLE_DAYS_MARKER; else None. Nothing moves the idea back by itself."""
+        if self.status != self.Status.IN_PROGRESS:
+            return None
+        days = (timezone.now() - self.updated_at).days
+        return days if days >= IDLE_DAYS_MARKER else None
+
+    @property
+    def has_work_to_show(self):
+        """Planned or further, and still open: the card starts expanded and leads with
+        its plan or report."""
+        return self.status in (self.Status.PLANNED, self.Status.IN_PROGRESS, self.Status.VERIFY)
+
+    @property
+    def waits_on_user(self):
+        return self.waiting_for.lower().startswith("you:")
+
+    @property
+    def filter_waiting(self):
+        """The waiting note as the filter boxes see it: "waiting for you:" finds the
+        ideas that wait on the user."""
+        return f"waiting for {self.waiting_for}" if self.waiting_for else ""
 
     @property
     def card_version(self):
@@ -535,6 +575,8 @@ class Idea(models.Model):
         """
         return _signature(
             self.updated_at.isoformat(),
+            # Changes with the clock alone, without any write.
+            self.idle_days,
             [s.pk for s in self.screenshots.all()],
             [a.pk for a in self.artifacts.all()],
         )
@@ -555,10 +597,13 @@ class Idea(models.Model):
     def resolve_target(self, target):
         """The status a requested transition lands on.
 
-        Agents are told to finish an idea with target "verify"; on a planned idea that
-        needs no verification, that means "implemented".
+        Agents are told to finish an idea with target "verify"; on a planned or in
+        progress idea that needs no verification, that means "implemented".
         """
-        finishing = target == self.Status.VERIFY and self.status == self.Status.PLANNED
+        finishing = target == self.Status.VERIFY and self.status in (
+            self.Status.PLANNED,
+            self.Status.IN_PROGRESS,
+        )
         if finishing and not self.needs_verification:
             return self.Status.IMPLEMENTED
         return target
@@ -960,7 +1005,12 @@ class FieldRevision(models.Model):
         return json.loads(self.old_value) if self.field == "commits" else self.old_value
 
 
-OPEN_IDEA_STATUSES = [Idea.Status.NEW, Idea.Status.PLANNED, Idea.Status.VERIFY]
+OPEN_IDEA_STATUSES = [
+    Idea.Status.NEW,
+    Idea.Status.PLANNED,
+    Idea.Status.IN_PROGRESS,
+    Idea.Status.VERIFY,
+]
 CLOSED_IDEA_STATUSES = [Idea.Status.IMPLEMENTED, Idea.Status.ABANDONED]
 
 # Unlike an idea, IMPLEMENTED is a normal end state for a project (most projects are

@@ -126,7 +126,7 @@
   }
 
   function statusLabel(status) {
-    return status.charAt(0).toUpperCase() + status.slice(1);
+    return (status.charAt(0).toUpperCase() + status.slice(1)).replace(/_/g, ' ');
   }
 
   // Where a card new to this page goes: the top of its status section on the

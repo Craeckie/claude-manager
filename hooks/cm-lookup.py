@@ -37,6 +37,7 @@ import re
 import sys
 import time
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # CM_API is the instance's ideas endpoint; set it in ~/.claude/settings.json "env".
@@ -152,9 +153,31 @@ def has_plan(idea):
     return bool((idea.get("plan") or "").strip())
 
 
+def age_text(stamp, now=None):
+    """How long ago an ISO timestamp was ("5 min", "3 h", "4 days"), or None."""
+    try:
+        then = datetime.fromisoformat(stamp)
+        if then.tzinfo is None:
+            then = then.replace(tzinfo=timezone.utc)
+        minutes = max(0, int(((now or datetime.now(timezone.utc)) - then).total_seconds() // 60))
+    except (TypeError, ValueError):
+        return None
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h" if minutes < 48 * 60 else f"{minutes // (24 * 60)} days"
+
+
 def short(idea, with_goal=False):
     plan = ", has plan" if has_plan(idea) else ""
-    line = f"- #{idea['id']} [{idea['project_folder']}] {idea['title']} ({idea['status']}{plan})"
+    status = idea["status"].replace("_", " ")
+    line = f"- #{idea['id']} [{idea['project_folder']}] {idea['title']} ({status}{plan})"
+    # An older server sends neither field.
+    if idea["status"] == "in_progress":
+        age = age_text(idea.get("updated_at"))
+        changed = f"last change {age} ago, " if age else ""
+        line += f" — {changed}another session may be on it"
+    if idea.get("waiting_for"):
+        line += f" — waiting for {idea['waiting_for']}"
     goal = " ".join((idea.get("goal") or "").split())
     if with_goal and goal:
         line += " — " + (goal if len(goal) <= 120 else goal[:117] + "...")
@@ -580,6 +603,22 @@ def selftest():
     check(pm("th") == ["thermo"], "a two-letter alias matches only as a whole tag")
     check(pm("the th thing") == ["thermo"], f"alias in a short prompt, got {pm('the th thing')}")
     check(pm("shall we") == [], "stopword-ish short prompt")
+
+    # #951: an In progress idea and a waiting note are called out; an older server's
+    # rows carry neither updated_at nor waiting_for.
+    row = {"id": 9, "project_folder": "p", "title": "T", "status": "in_progress", "has_plan": True}
+    stamp = (datetime.now(timezone.utc) - timedelta(hours=2, minutes=5)).isoformat()
+    check(short({**row, "updated_at": stamp}) ==
+          "- #9 [p] T (in progress, has plan) — last change 2 h ago, another session may be on it",
+          f"in progress line: {short({**row, 'updated_at': stamp})!r}")
+    check(short(row).endswith("has plan) — another session may be on it"), f"no updated_at: {short(row)!r}")
+    check(short({**row, "status": "planned", "waiting_for": "you: merge"}).endswith(
+        "(planned, has plan) — waiting for you: merge"), "waiting note")
+    check(age_text("nonsense") is None and age_text(None) is None, "a bad timestamp is skipped")
+    fixed = datetime(2025, 1, 15, 12, 0, tzinfo=timezone.utc)
+    for stamp, expected in (("2025-01-15T11:30:00+00:00", "30 min"), ("2025-01-14T12:00:00+00:00", "24 h"),
+                            ("2025-01-10T12:00:00+00:00", "5 days")):
+        check(age_text(stamp, fixed) == expected, f"age of {stamp}: {age_text(stamp, fixed)!r}")
 
     state = {"prompts": 3, "injected": []}
     out = prompt_context(open_ideas, "the recipe PDF thing", state, fake_fetch, lambda: projects)

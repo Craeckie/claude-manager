@@ -90,6 +90,13 @@ class SeedDemoCommandTests(TestCase):
         statuses = set(Idea.objects.values_list("status", flat=True))
         self.assertEqual(statuses, set(Idea.Status.values))
 
+    def test_seeds_a_waiting_and_an_idle_idea(self):
+        self.seed()
+        ideas = list(Idea.objects.all())
+        self.assertTrue([i for i in ideas if i.waits_on_user])
+        self.assertTrue([i for i in ideas if i.waiting_for and not i.waits_on_user])
+        self.assertTrue([i for i in ideas if i.idle_days])
+
     def test_seeds_every_idea_kind(self):
         self.seed()
         kinds = set(Idea.objects.values_list("kind", flat=True))

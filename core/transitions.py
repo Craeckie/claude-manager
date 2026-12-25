@@ -4,7 +4,16 @@ Transition = namedtuple("Transition", ("target", "label"))
 
 IDEA_TRANSITIONS = {
     "new": [Transition("planned", "Plan"), Transition("abandoned", "Abandon")],
-    "planned": [Transition("verify", "Ready to verify"), Transition("abandoned", "Abandon")],
+    "planned": [
+        Transition("in_progress", "Start"),
+        Transition("verify", "Ready to verify"),
+        Transition("abandoned", "Abandon"),
+    ],
+    "in_progress": [
+        Transition("verify", "Ready to verify"),
+        Transition("planned", "Pause"),
+        Transition("abandoned", "Abandon"),
+    ],
     "verify": [
         Transition("implemented", "Verified"),
         Transition("planned", "Reopen"),
@@ -17,7 +26,16 @@ IDEA_TRANSITIONS = {
 # An idea whose needs_verification is off skips verify: finishing it closes it.
 IDEA_TRANSITIONS_NO_VERIFY = {
     **IDEA_TRANSITIONS,
-    "planned": [Transition("implemented", "Done"), Transition("abandoned", "Abandon")],
+    "planned": [
+        Transition("in_progress", "Start"),
+        Transition("implemented", "Done"),
+        Transition("abandoned", "Abandon"),
+    ],
+    "in_progress": [
+        Transition("implemented", "Done"),
+        Transition("planned", "Pause"),
+        Transition("abandoned", "Abandon"),
+    ],
 }
 
 PROJECT_TRANSITIONS = {

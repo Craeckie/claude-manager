@@ -16,7 +16,9 @@ implement them and report back, all on the same record.
 
 - **Projects and ideas.** A project is a folder under one workspace root. An idea belongs to a
   project and has a kind (fix, feature, design, question, other), a goal, context and notes,
-  and moves through `new → planned → verify → implemented` (or `abandoned`).
+  and moves through `new → planned → in progress → verify → implemented` (or `abandoned`).
+  An open idea can carry a one-line "waiting for" note, and one left in progress for a week is
+  marked idle.
 - **Plan, report, review.** An agent stores its plan on the idea before implementing it, writes
   a short report afterwards and moves the idea to `verify`. Review findings go back onto the
   idea and reopen it. Commit hashes are recorded too, so `git blame` leads back to the idea.

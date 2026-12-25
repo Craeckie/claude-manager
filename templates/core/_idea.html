@@ -1,8 +1,8 @@
 {% url 'core:idea_transition' idea.pk as idea_transition_url %}
 {% comment %}
   Every card collapses to its header row. A new or closed idea has nothing
-  actionable to lead with, so it starts collapsed; a planned or verify idea leads
-  with its plan or report -- the reason it is in that status -- so its toggle is
+  actionable to lead with, so it starts collapsed; a planned, in progress or verify
+  idea leads with its plan or report -- the reason it is in that status -- so its toggle is
   rendered checked and it starts expanded (idea #287). On the idea's own page every
   card starts expanded (#384). A 1px, transparent,
   keyboard-reachable checkbox drives it (the same house pattern as
@@ -12,9 +12,9 @@
   the browser's own click-to-toggle behavior on every one of them.
 {% endcomment %}
 <li class="idea{% if idea.is_closed %} idea-closed{% endif %} idea-collapsible" id="idea-{{ idea.pk }}" data-version="{{ idea.card_version }}"
-    {% if view == "ideas" %}data-filter="#{{ idea.pk }} {{ idea.title }} {{ idea.project.name }} {{ idea.project.folder }}" data-filter-id="{{ idea.pk }}"{% elif view == "project" %}data-filter="#{{ idea.pk }} {{ idea.title }} {{ idea.goal }}" data-filter-id="{{ idea.pk }}"{% endif %}
+    {% if view == "ideas" %}data-filter="#{{ idea.pk }} {{ idea.title }} {{ idea.project.name }} {{ idea.project.folder }} {{ idea.filter_waiting }}" data-filter-id="{{ idea.pk }}"{% elif view == "project" %}data-filter="#{{ idea.pk }} {{ idea.title }} {{ idea.goal }} {{ idea.filter_waiting }}" data-filter-id="{{ idea.pk }}"{% endif %}
     {% if idea.matches is False %}hidden{% endif %}>
-  <input type="checkbox" id="idea-expand-{{ idea.pk }}" class="idea-expand-toggle"{% if view == "idea" or idea.status == "planned" or idea.status == "verify" %} checked{% endif %}>
+  <input type="checkbox" id="idea-expand-{{ idea.pk }}" class="idea-expand-toggle"{% if view == "idea" or idea.has_work_to_show %} checked{% endif %}>
   {% include "core/_status_menu.html" with action=idea_transition_url target_prefix="idea" target_pk=idea.pk transitions=idea.allowed_transitions status=idea.status status_label=idea.get_status_display %}
   <label class="idea-expand-label" for="idea-expand-{{ idea.pk }}">
     <span class="idea-expand-marker" aria-hidden="true"></span>
@@ -34,9 +34,15 @@
   {% if idea.recurring_id %}
   <a class="recurring-run-chip" href="{% url 'core:recurring' %}#recurring-{{ idea.recurring_id }}" title="A run of recurring task R{{ idea.recurring_id }}">run of R{{ idea.recurring_id }}</a>
   {% endif %}
-  {% if idea.needs_verification %}{% if idea.status == "new" or idea.status == "planned" %}
+  {% if idea.needs_verification %}{% if idea.status != "verify" and not idea.is_closed %}
   <span class="idea-verify-chip" title="Finishing this idea moves it to Verify, not straight to Implemented">needs verification</span>
   {% endif %}{% endif %}
+  {% if idea.waiting_for %}
+  <span class="idea-waiting-chip{% if idea.waits_on_user %} idea-waiting-you{% endif %}">waiting for {{ idea.waiting_for }}</span>
+  {% endif %}
+  {% if idea.idle_days %}
+  <span class="idea-idle-chip" title="In progress, but nothing on it has changed since">idle {{ idea.idle_days }} days</span>
+  {% endif %}
   <div class="idea-actions">
     <a href="{% url 'core:idea_edit' idea.pk %}{{ qs }}"
        hx-get="{% url 'core:idea_edit' idea.pk %}{{ qs }}"
@@ -52,7 +58,7 @@
     {% if lazy %}
     {% url 'core:idea_body' idea.pk as idea_lazy_url %}
     {% include "core/_idea_lazy.html" %}
-    {% elif idea.status == "planned" or idea.status == "verify" %}
+    {% elif idea.has_work_to_show %}
     {% include "core/_idea_main.html" %}
     {% else %}
     {% include "core/_idea_default_body.html" with idea=idea %}

@@ -24,14 +24,15 @@ class ProjectAdmin(admin.ModelAdmin):
 
 @admin.register(Idea)
 class IdeaAdmin(admin.ModelAdmin):
-    list_display = ("title", "project", "priority", "kind", "status", "updated_at")
+    list_display = ("title", "project", "priority", "kind", "status", "waiting_for", "updated_at")
     list_filter = ("status", "priority", "kind", "project")
-    search_fields = ("title", "goal", "notes")
+    search_fields = ("title", "goal", "notes", "waiting_for")
     fields = (
         "project",
         "title",
         "kind",
         "status",
+        "waiting_for",
         "goal",
         "context",
         "notes",

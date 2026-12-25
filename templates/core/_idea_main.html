@@ -1,5 +1,5 @@
 {% comment %}
-Everything below the header row of a planned or verify card (expanded by default): split
+Everything below the header row of a planned, in progress or verify card (expanded by default): split
 out of _idea.html so idea_body can serve it on its own into the lazy stand-in.
 {% endcomment %}
   {% if idea.status == "verify" %}
@@ -58,9 +58,9 @@ out of _idea.html so idea_body can serve it on its own into the lazy stand-in.
     {% url 'core:idea_prompt' idea.pk as idea_lazy_url %}
     {% include "core/_idea_lazy.html" %}
   </details>
-  {% elif idea.status == "planned" and idea.plan_html %}
+  {% elif idea.status != "verify" and idea.plan_html %}
   {% comment %}
-    A planned idea with a plan leads with the plan, not the prompt: the plan is why the
+    A planned or in progress idea with a plan leads with the plan, not the prompt: the plan is why the
     idea is in this status, so it is shown open; the prompt moves behind a closed
     <details> instead, since it is now the secondary thing on the card. The plan here is
     rendered-only, by design -- it gets no Rendered/Raw toggle, unlike the prompt below.
@@ -100,8 +100,8 @@ out of _idea.html so idea_body can serve it on its own into the lazy stand-in.
   </details>
   {% else %}
   {% comment %}
-    Only reachable here by a planned idea with no plan_html yet -- new and closed
-    ideas include _idea_default_body.html directly, so this is the one planned/verify
+    Only reachable here by a planned or in progress idea with no plan_html yet -- new and closed
+    ideas include _idea_default_body.html directly, so this is the one remaining
     case that falls back to the default layout.
   {% endcomment %}
   {% include "core/_idea_default_body.html" with idea=idea %}

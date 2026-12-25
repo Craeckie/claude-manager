@@ -867,7 +867,7 @@ class CompactResponseTests(MCPTestCase):
         self.assertEqual(
             set(payload[0]),
             {"id", "project_folder", "project_name", "title", "kind", "priority", "status",
-             "has_plan", "has_report", "goal"},
+             "has_plan", "has_report", "waiting_for", "updated_at", "goal"},
         )
         self.assertTrue(payload[0]["has_plan"])
         self.assertTrue(payload[0]["has_report"])

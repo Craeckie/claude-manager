@@ -365,7 +365,7 @@ def _paths():
                     _query_param("kind", "Filter by idea type.", enum=s.IDEA_KIND_VALUES),
                     _query_param(
                         "open",
-                        "Set to 1/true to return only open ideas (new or planned), "
+                        "Set to 1/true to return only open ideas (new, planned, in progress or verify), "
                         "excluding implemented and abandoned.",
                         schema_type="boolean",
                     ),
@@ -378,13 +378,14 @@ def _paths():
                     _query_param(
                         "q",
                         "Search text: whitespace-separated words that must all appear, "
-                        "each in any of title, goal, context, notes, plan, report or "
-                        "review. Case-insensitive.",
+                        "each in any of title, goal, context, notes, plan, report, "
+                        "review or waiting_for. Case-insensitive.",
                     ),
                     _query_param(
                         "full",
                         "Set to 0/false for compact rows (id, project_folder, project_name, "
-                        "title, kind, status, has_plan, has_report, goal cut to 160 chars) "
+                        "title, kind, status, has_plan, has_report, waiting_for, updated_at, "
+                        "goal cut to 160 chars) "
                         "instead of full records. Defaults to full.",
                         schema_type="boolean",
                     ),
@@ -460,7 +461,8 @@ def _paths():
                 "operationId": "transition_idea",
                 "summary": "Move an idea to a new status",
                 "description": (
-                    "The only way to change an idea's status. Call with target: 'verify' "
+                    "The only way to change an idea's status. Call with target: 'in_progress' "
+                    "when implementation starts and with 'verify' "
                     "once implementation work is done -- the report and any screenshots "
                     "should be attached first. Moving to 'implemented' is the user's own "
                     "move, after checking the report. On an idea whose needs_verification "
