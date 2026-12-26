@@ -1,0 +1,19 @@
+{% if idea.commits %}
+<details class="idea-commits">
+  <summary>Commits ({{ idea.commits|length }})</summary>
+  <div class="idea-commits-body">
+    {% for commit_url_pair in idea.commit_urls %}
+    <div class="idea-commit-item">
+      {% if commit_url_pair.url %}
+      <a href="{{ commit_url_pair.url }}"
+         target="_blank" rel="noopener noreferrer" title="View commit">
+        <code>{{ commit_url_pair.hash|truncatechars:13 }}</code>
+      </a>
+      {% else %}
+      <code>{{ commit_url_pair.hash|truncatechars:13 }}</code>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</details>
+{% endif %}

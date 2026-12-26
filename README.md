@@ -63,7 +63,8 @@ plain `KEY=VALUE` lines) is read too; a variable set in the real environment win
 | `DOMAIN` | *(empty)* | Comma-separated host names the server answers to, besides `localhost`/`127.0.0.1`. Each also becomes an `https://` CSRF trusted origin. |
 | `CM_WORKSPACE_ROOT` | `/workspace` | The directory holding one folder per project. Prompts tell agents to `cd` to `<root>/<folder>` and read `<root>/CLAUDE.md`. |
 | `CM_BASE_URL` | `http://localhost:8000` | How agents reach this server; named in MCP tool texts (e.g. the upload endpoint for large files). |
-| `CM_GIT_WEB_BASE` | *(unset)* | Commit links for projects not hosted on GitHub: `<base>/<folder>/commit/<hash>`. Unset: GitHub projects get links, others show the bare hash. |
+| `CM_GIT_WEB_HOST` | *(unset)* | Web address of your own git server, e.g. `https://git.example.org`. A commit on an idea links to `<host>/<owner>/<repo>/commit/<hash>`, read from the origin of whichever repo under `CM_WORKSPACE_ROOT` holds it. GitHub, GitLab and Codeberg origins need no setting. Unset: other repos show the bare hash. |
+| `CM_GIT_WEB_BASE` | *(unset)* | Older form, `<host>/<owner>`: its host stands in for an unset `CM_GIT_WEB_HOST`. With no workspace mounted, commits link to `<base>/<folder>/commit/<hash>`. |
 | `DISPLAY_TIME_ZONE` | `UTC` | Time zone of the activity feed. |
 | `DB_PATH` | `db.sqlite3` | SQLite database file. |
 | `LOG_ANALYSIS_ROOT` | *(unset)* | Enables `/redact/`: the directory that holds one folder per case. |

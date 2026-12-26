@@ -18,6 +18,7 @@ from django.utils.functional import cached_property
 from django.utils.safestring import mark_safe
 from django.utils.text import get_valid_filename
 
+from . import commits
 from .transitions import IDEA_TRANSITIONS, IDEA_TRANSITIONS_NO_VERIFY, PROJECT_TRANSITIONS
 
 # Appended to a prompt whose idea carries a plan, so the section reads as an instruction
@@ -384,28 +385,10 @@ class Project(models.Model):
         order = [Idea.Status.VERIFY, Idea.Status.IN_PROGRESS, Idea.Status.PLANNED, Idea.Status.NEW]
         return [(status.label.lower(), counts[status]) for status in order if counts.get(status)]
 
-    def get_commit_url(self, commit_hash):
-        """A web link to a commit: on GitHub if origin is there, else under
-        settings.GIT_WEB_BASE, or None when that is unset."""
-        try:
-            import subprocess
-            result = subprocess.run(
-                ["git", "config", "--get", "remote.origin.url"],
-                cwd=self.root_path,
-                capture_output=True,
-                text=True,
-                timeout=2,
-            )
-            url = result.stdout.strip()
-            if url:
-                if "github.com" in url:
-                    repo = url.replace("https://github.com/", "").replace("git@github.com:", "").replace(".git", "")
-                    return f"https://github.com/{repo}/commit/{commit_hash}"
-        except Exception:
-            pass
-        if settings.GIT_WEB_BASE:
-            return f"{settings.GIT_WEB_BASE}/{self.folder}/commit/{commit_hash}"
-        return None
+    def commit_urls(self, hashes):
+        """The web link of each commit hash (same order), None where there is none."""
+        others = Project.objects.values_list("folder", flat=True)
+        return commits.web_urls(hashes, self.folder, others)
 
     @property
     def head_signature(self):
@@ -703,11 +686,8 @@ class Idea(models.Model):
     def commit_urls(self):
         """Return a list of commit hashes with their URLs."""
         return [
-            {
-                "hash": commit,
-                "url": self.project.get_commit_url(commit)
-            }
-            for commit in self.commits
+            {"hash": commit, "url": url}
+            for commit, url in zip(self.commits, self.project.commit_urls(self.commits))
         ]
 
 

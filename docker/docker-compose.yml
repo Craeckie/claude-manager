@@ -13,8 +13,8 @@ services:
       CM_BASE_URL: "${CM_BASE_URL:-http://localhost:8080}"
       # Where the project folders are; mount them below for sync_git_status.
       CM_WORKSPACE_ROOT: /workspace
-      # Optional: web base for commit links of projects not hosted on GitHub.
-      # CM_GIT_WEB_BASE: https://git.example.org/you
+      # Optional: web address of your own git server, for commit links.
+      # CM_GIT_WEB_HOST: https://git.example.org
       # redact app: per-case salt + names list. Must be writable and persistent.
       REDACT_STATE_DIR: /var/lib/claude-manager/redact
       # redact app: where redacted logs are written; uncomment with its mount below.

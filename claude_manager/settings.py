@@ -128,8 +128,12 @@ DISPLAY_TIME_ZONE = os.environ.get("DISPLAY_TIME_ZONE", "UTC")
 # the agent to cd there and to read CM_WORKSPACE_ROOT/CLAUDE.md first.
 WORKSPACE_ROOT = os.environ.get("CM_WORKSPACE_ROOT", "/workspace").rstrip("/")
 
-# Commit links on an idea: a project whose origin is on GitHub links there; any other
-# links to f"{CM_GIT_WEB_BASE}/{folder}/commit/{hash}", or not at all when unset.
+# Commit links on an idea go to the origin of whichever repo under WORKSPACE_ROOT holds the
+# commit: github.com, gitlab.com and codeberg.org origins to that site, any other to
+# CM_GIT_WEB_HOST (e.g. https://git.example.org), or no link when that is unset.
+GIT_WEB_HOST = os.environ.get("CM_GIT_WEB_HOST", "").rstrip("/")
+# The older setting, <host>/<owner>: its host stands in for an unset CM_GIT_WEB_HOST, and where
+# no repo is readable at all a commit links to <base>/<folder>.
 GIT_WEB_BASE = os.environ.get("CM_GIT_WEB_BASE", "").rstrip("/")
 
 # How agents reach this server (named in MCP tool texts, e.g. for large uploads).

@@ -32,6 +32,7 @@ out of _idea.html so idea_body can serve it on its own into the lazy stand-in.
     {% endif %}
   </div>
   {% endif %}
+  {% include "core/_idea_commits.html" with idea=idea %}
   {% include "core/_idea_screenshots.html" with idea=idea %}
   {% include "core/_idea_artifacts.html" with idea=idea %}
   {% if idea.plan_html %}
