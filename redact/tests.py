@@ -1810,6 +1810,179 @@ class MatrixTests(_ScrubMixin, TestCase):
         self.assertIn("12:30:45", out)
 
 
+# Forms a Matrix id takes in a log beyond the plain one (idea 1017), as
+# (line, what must be gone). Every name is invented.
+MATRIX_FORMS = [
+    ("sent by @nina:example.org.", ("nina", "example.org")),
+    ("file @nina:example.org_x written", ("nina", "example.org")),
+    ("device @nina:example.org-1 seen", ("nina", "example.org")),
+    (r"body: first\n@nina:example.org wrote", ("nina", "example.org")),
+    ("key:@nina:example.org", ("nina", "example.org")),
+    ("tag #@nina:example.org and @@nina:example.org", ("nina", "example.org")),
+    ("{@nina:synapse} Processed request", ("nina", "synapse")),
+    ("{@nina:matrix-server} Processed request", ("nina", "matrix-server")),
+    ("invite from @nina:192.168.7.9 failed", ("nina", "192.168.7.9")),
+    ("invite from @nina:192.168.7.9:8448 failed", ("nina", "192.168.7.9")),
+    ("invite from @nina:[2001:db8::17]:8448 failed", ("nina", "2001:db8::17")),
+    ("user @nina:bücher.example joined", ("nina", "bücher.example")),
+    ("user @nina:example.xn--p1ai joined", ("nina", "xn--p1ai")),
+    ("user @nina:example.рф joined", ("nina", "example.рф")),
+    ("truncated @nina:exam…", ("nina", ":exam")),
+    ("puppet @bridge/nina:example.org joined", ("nina", "example.org")),
+    ("GET /profile/%40bridge%2Fnina%3Aexample.org/x", ("nina", "example.org")),
+    ("user @zoë.nina:example.org joined", ("nina", "zoë", "example.org")),
+    ("GET /proxy?u=%2540nina%253Aexample.org", ("nina", "example.org")),
+    ("GET /profile%2F%40nina%3Aexample.org", ("nina", "example.org")),
+    ("q=hello%20@nina:example.org", ("nina", "example.org")),
+    ("room #nina-room:example.org.", ("nina", "example.org")),
+]
+# Media, event and server-less room ids (idea 1017).
+EVENT_ID = "$Kq3rjv5wnxe2ybzo7d4hufsaKq3rjv5wnxe2ybzo7d4"
+ROOM_ID_12 = "!Zq3rjv5wnxe2ybzo7d4hufsaKq3rjv5wnxe2ybzo7d4"
+MXREF_FORMS = [
+    ("download mxc://example.org/AbCdEfGhIjKlMnOp done", ("example.org", "AbCdEfGhIjKl")),
+    ("redacted event " + EVENT_ID + " in room", (EVENT_ID[1:],)),
+    ("GET /rooms/x/event/%24" + EVENT_ID[1:] + " 200", (EVENT_ID[1:],)),
+    ("old event $1434abcDEF99xyz:example.org here", ("1434abcDEF99xyz", "example.org")),
+    ("joined " + ROOM_ID_12 + " ok", (ROOM_ID_12[1:],)),
+    ("GET /rooms/%21" + ROOM_ID_12[1:] + "/messages", (ROOM_ID_12[1:],)),
+    ("GET /_matrix/media/v3/download/example.org/AbCdEfGhIjKlMnOp 200",
+     ("example.org", "AbCdEfGhIjKl")),
+    ("GET /_matrix/client/v1/media/thumbnail/example.org/AbCdEfGhIjKlMnOp?w=32 200",
+     ("example.org", "AbCdEfGhIjKl")),
+]
+# Text that looks a little like an id and must come out as it went in.
+MATRIX_NEGATIVES = [
+    "docker pull image@sha256:0123456789abcdef0123456789abcdef",
+    "scp user@host:file.txt .",
+    "standup at #12:30 sharp",
+    "css: color red !important:x",
+    "install @types/node:18.1.0 and @angular/core:17.0.0",
+    "at setup (@/components/Foo.vue:12:3)",
+    "e: @get:Rule and @field:SerializedName here",
+    "price $HOME and $PATH_TO_THE_THING_WITH_A_LONG_NAME set",
+    "GET /media/thumbnail/photos/cat.jpg 200",
+    "noise @a:b and @.:x9 and {@<>#!aa} here",
+    "at com.example.Foo$Bar$1.run(Foo.java:12)",
+]
+
+
+class MatrixFormTests(_ScrubMixin, TestCase):
+    def _check(self, forms):
+        for line, secrets in forms:
+            with self.subTest(line=line):
+                out = self._scrub([line])
+                for value in secrets:
+                    self.assertNotIn(value, out)
+                self.assertGreater(sum(leak_check(line).values()), 0)
+                self.assertEqual(sum(leak_check(out).values()), 0, out)
+
+    def test_every_form_of_an_id_is_gone_and_flagged(self):
+        self._check(MATRIX_FORMS)
+
+    def test_media_event_and_serverless_room_ids(self):
+        self._check(MXREF_FORMS)
+
+    def test_sigils_and_schemes_stay_readable(self):
+        out = self._scrub([line for line, _ in MXREF_FORMS])
+        self.assertRegex(out, r"mxc://\[DOMAIN-[0-9a-f]+\]/\[MEDIA-[0-9a-f]+\]")
+        self.assertRegex(out, r"event \$\[EVENT-[0-9a-f]+\]")
+        self.assertRegex(out, r"joined !\[ROOM-[0-9a-f]+\]")
+
+    def test_encoded_and_plain_forms_share_a_placeholder(self):
+        out = self._scrub(["@bridge/nina:example.org", "%40bridge%2Fnina%3Aexample.org",
+                           "%2540bridge%252Fnina%253Aexample.org"])
+        self.assertEqual(len(set(re.findall(r"\[USER-[0-9a-f]+\]", out))), 1, out)
+
+    def test_look_alikes_are_kept(self):
+        for line in MATRIX_NEGATIVES:
+            with self.subTest(line=line):
+                self.assertEqual(self._scrub([line]), line + "\n")
+                self.assertEqual(sum(leak_check(line).values()), 0)
+
+    def test_git_remote_is_left_as_before(self):
+        out = self._scrub(["origin git@github.com:org/repo.git"])
+        self.assertNotIn("[ROOM-", out)
+        self.assertIn(":org/repo.git", out)
+
+
+# Names behind a label (idea 1017), as (line, what must be gone). Shapes from
+# several products' logs; every name is invented.
+LABELLED_USERS = [
+    ("login failed user=ninam from 198.18.0.4", "ninam"),
+    ("sudo: pam_unix: authentication failure; ruser=ninam rhost=", "ninam"),
+    ('{"event": "Login", "user": "ninam", "pk": 4}', "ninam"),
+    ('{"username":"Nina Muster"}', "Muster"),
+    (r'msg="{\"user\": \"ninam\"}"', "ninam"),
+    ("event queue for user: 'ninam' closed", "ninam"),
+    ('level=info remote_user="ninam" status=200', "ninam"),
+    ("GET /api remote_user=ninam status=200", "ninam"),
+    ('userName: "ninam"', "ninam"),
+    ('{"sender": "ninam"}', "ninam"),
+    ("bridge localpart=ninam registered", "ninam"),
+    ('{"displayname": "Nina Muster"}', "Muster"),
+    ("profile display_name='Nina Muster' saved", "Muster"),
+    ('full_name="Nina Muster"', "Muster"),
+    ("nickname=ninam set", "ninam"),
+    ("--user=ninam --verbose", "ninam"),
+    ("synapse.access.http - {@ninam} Processed request", "ninam"),
+]
+LABELLED_KEPT = [
+    "exec user=root uid=0", "user=admin", 'user="www-data"', "user=nobody", "user=postgres",
+    "user=None", "user=null", '"user": "ak-outpost-0f1e2d3c"', "user=1000", "User=1000:1000",
+    "user=u0_a123", "user=UserHandle{0}", "sender=:1.45", "sender=com.example.notes.Sync",
+    "login=failed", "user=$USER", "user='%s'", '"user": ""', "user = getUser()",
+    "pam_unix(login:session): opened", "if user == null", "user is not known",
+    "owner=com.example.notes account=ninam", "{@link Foo} and {@inheritDoc}",
+    "last_login=2025-01-15T10:00:00", "db_hint: sender: unknown",
+]
+
+
+class LabelledNameTests(_ScrubMixin, TestCase):
+    def test_labelled_names_are_gone_and_flagged(self):
+        for line, secret in LABELLED_USERS:
+            with self.subTest(line=line):
+                out = self._scrub([line])
+                self.assertNotIn(secret, out)
+                self.assertGreater(leak_check(line)["username"], 0)
+                self.assertEqual(sum(leak_check(out).values()), 0, out)
+
+    def test_service_users_and_non_names_are_kept(self):
+        for line in LABELLED_KEPT:
+            with self.subTest(line=line):
+                self.assertEqual(self._scrub([line]), line + "\n")
+                self.assertEqual(sum(leak_check(line).values()), 0)
+
+    def test_one_person_one_placeholder(self):
+        out = self._scrub(["user=ninam", '"sender": "@ninam"', "mail ninam@example.org",
+                           "@ninam:example.org", "{@ninam}"])
+        self.assertEqual(len(set(re.findall(r"\[USER-[0-9a-f]+\]", out))), 1, out)
+        self.assertIn('"sender": "@[USER-', out)
+
+    def test_display_names_are_name_placeholders(self):
+        out = self._scrub(['"display_name": "Nina Muster"'])
+        self.assertRegex(out, r'^"display_name": "\[NAME-[0-9a-f]+\]"\n$')
+
+    def test_email_and_matrix_id_values_go_to_their_own_rules(self):
+        out = self._scrub(["user=ninam@example.org", '"sender": "@ninam:example.org"'])
+        self.assertRegex(out, r"user=\[USER-[0-9a-f]+\]@\[DOMAIN-")
+        self.assertRegex(out, r'"sender": "@\[USER-[0-9a-f]+\]:\[DOMAIN-')
+
+    def test_json_row_fields_of_these_names(self):
+        row = json.dumps({"_msg": "request done", "user": "ninam", "remote_user": "root",
+                          "event.display_name": "Nina Muster",
+                          "nested": {"username": "ninam", "user": 4}})
+        out = self._scrub([row])
+        self.assertNotIn("ninam", out)
+        self.assertNotIn("Muster", out)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["remote_user"], "root")
+        self.assertEqual(parsed["nested"]["user"], 4)
+        self.assertEqual(parsed["user"], parsed["nested"]["username"])
+        self.assertEqual(leak_check(row)["username"], 3)
+        self.assertEqual(sum(leak_check(out).values()), 0, out)
+
+
 # Zulip server lines, one per rule shape. Shapes from the Zulip source
 # (zerver/middleware.py, zproject/backends.py, zerver/lib/push_notifications.py,
 # zerver/lib/send_email.py) and Postgres' error reporting (idea #488); every

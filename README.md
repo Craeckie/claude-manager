@@ -34,7 +34,8 @@ implement them and report back, all on the same record.
   JS-off fallback for every form.
 - **Log redaction** at `/redact/` (optional): drop a log file, it is scrubbed in the request path
   and the redacted copy is written into a case folder on the server. The raw upload never
-  touches disk. Covered: public IPs, emails, MACs, URLs, Wi-Fi SSIDs, vendor API keys and
+  touches disk. Covered: public IPs, emails, labelled usernames and display names (service
+  accounts stay), MACs, URLs, Wi-Fi SSIDs, vendor API keys and
   tokens, JWTs, `Authorization` headers and passwords; VPN identities (WireGuard, Tailscale and
   Headscale, ZeroTier, OpenVPN); chat servers (Matrix, Zulip); JSON-lines exports (Loki,
   VictoriaLogs, Docker, journald); and Android logcat dumps, cut down to the VPN client's own

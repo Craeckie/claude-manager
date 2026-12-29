@@ -11,9 +11,10 @@ What is always redacted, whatever produced the log:
     Stripe, Google, Matrix), JWTs, `Authorization:` header values,
     `password=`/`secret=`/`*_token=` values, OAuth/`api_key=` values;
   * identity: emails, sshd/PAM logins, chat user and room ids (Matrix
-    `@user:server`, `!room:server`), display names next to an email,
-    `/home/<user>` paths, certificate common names (`CN=`), OpenVPN
-    `<user>/<ip>:<port>` peers;
+    `@user:server`, `!room:server`, event ids, `mxc://` media), display names
+    next to an email, usernames and display names behind a label (`user=`,
+    `"display_name": "..."`; service users such as root stay), `/home/<user>`
+    paths, certificate common names (`CN=`), OpenVPN `<user>/<ip>:<port>` peers;
   * network locators: public IPv4/IPv6 addresses, MAC addresses, Wi-Fi SSIDs,
     and every URL (DNS-over-HTTPS providers keep only their host);
   * what was watched or opened: video/music/streaming links without a
@@ -112,6 +113,79 @@ MEDIA_HOSTS = (
     "dai.ly", "twitch.tv", "soundcloud.com", "spotify.com",
 )
 
+# --- Matrix ids ------------------------------------------------------------------
+# A sigil and ":" can be percent-encoded, also twice (a URL inside a query string).
+_MX_COLON = r"(?::|%(?:25)?3[Aa])"
+# A host name label; unicode letters for IDNs.
+_MX_LABEL = r"(?:[^\W_]|-)+"
+_MX_SERVER = (
+    r"(?:\[[0-9A-Fa-f:.]+\]"                                    # [IPv6]
+    r"|(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)"                          # IPv4
+    rf"|(?:{_MX_LABEL}\.)+(?:(?i:xn)--[A-Za-z0-9-]+|[^\W\d_]{{2,}})(?![^\W_]|-[^\W\d_])"
+    # A single label ("synapse", or a name cut off by a truncated line): only for
+    # "@" ids without a "/", two characters or more on both sides (binary noise is
+    # full of "@a:b"), and never a number or the start of "18.1.0".
+    r"|(?(mxat)(?(mxslash)(?!)|(?(mxone)(?!)|(?=[\d-]*[^\W\d_])(?:[^\W_]|-)+[^\W_](?!\.\d)))|(?!)))"
+)
+# Before a sigil: not the middle of a word (git@host:path, image@sha256:...), except
+# after an escaped newline or tab, or after a %XX escape.
+_MX_BEFORE = r"(?:(?<![\w%])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
+# An opaque id without a server (room ids from room version 12, event ids).
+_MX_OPAQUE = r"[A-Za-z0-9_-]{43}(?![A-Za-z0-9_+=-])"
+# Kotlin's use-site targets ("@get:Rule") look like a single-label id.
+_NOT_ANNOTATION = r"(?!@(?:file|field|property|get|set|receiver|param|setparam|delegate):[A-Z])"
+
+# --- Names behind a label --------------------------------------------------------
+_NAME_LABELS = r"display_?name|full_?name|nick_?name"
+_USER_LABELS = r"user_?name|remote_?user|ruser|user|login|sender|localpart"
+_NAME_LABEL_RE = re.compile(rf"(?i)(?:{_NAME_LABELS})")
+_LABEL_KEY_RE = re.compile(rf"(?i)(?:{_NAME_LABELS}|{_USER_LABELS})")
+# A value another rule owns as a whole: an email address, a Matrix id.
+_OWN_RULE = (rf"(?:{EMAIL}|[A-Za-z0-9._+-]+%40[A-Za-z0-9.-]+\.[A-Za-z]{{2,}}"
+             r"|[@!#][\w.=+/-]+:[\w\[-][^\s\"'\\]*)")
+_PLACEHOLDER = r"\[[A-Z0-9]+-[0-9a-f]+\]"
+# Service accounts and words that are no name; compared lower-cased.
+KEEP_USERNAMES = frozenset("""
+    root admin administrator daemon bin sys sync nobody nogroup anonymous guest system
+    www www-data nginx apache httpd caddy traefik redis postgres postgresql mysql mariadb
+    mongodb sshd messagebus syslog systemd git gitea gitlab synapse zulip authentik
+    akadmin keycloak authelia prometheus grafana node app appuser runner builder ubuntu debian alpine
+    python gradle vscode user
+    none null nil undefined unknown true false yes no ok success successful failed
+    failure error invalid required optional enabled disabled
+    link code inheritdoc
+""".split())
+_KEEP_USERNAME_RE = re.compile(
+    r"ak-outpost-.*|u\d+(?:_[ai]\d+)?|systemd-[\w-]+|_[\w-]+"   # outposts, Android and system uids
+    r"|(?:com|org|net|io|android)(?:\.\w+){2,}"                  # a package or class name
+    r"|%\w|\$\{?\w+\}?|<[^>]*>|\{\w*\}"                          # a format placeholder
+)
+
+
+def keep_username(value: str) -> bool:
+    """True when a labelled value is a service account or no name at all."""
+    text = value.strip().lstrip("@").lower()
+    if len(text) < 2 or text in KEEP_USERNAMES or _KEEP_USERNAME_RE.fullmatch(text):
+        return True
+    # No letters, or a timestamp.
+    return not any(c.isalpha() for c in text) or bool(re.match(r"\d{4}-\d\d-\d\d", text))
+
+
+_OWN_RULE_RE = re.compile(_OWN_RULE)
+
+
+def is_labelled_name(value: str) -> bool:
+    """True when a whole JSON field value is a name to replace: not a service user,
+    not something another rule takes (an address, a Matrix id), not already done."""
+    return not (keep_username(value) or _OWN_RULE_RE.fullmatch(value)
+                or re.fullmatch(rf"@?{_PLACEHOLDER}", value))
+
+
+def label_key(key: str) -> re.Match[str] | None:
+    """Whether a JSON field holds a user or display name ("user", "event.username")."""
+    return _LABEL_KEY_RE.fullmatch(key.rsplit(".", 1)[-1])
+
+
 RULES: list[tuple[str, str]] = [
     # Auth material — redact unconditionally, these are live credentials.
     ("oauth", r"(?i)\b(?:client_secret|access_token|id_token|bearer|api_key)[=:\s\"']+[A-Za-z0-9._~+/-]{16,}={0,2}"),
@@ -149,6 +223,17 @@ RULES: list[tuple[str, str]] = [
                    r"|(?<=\] in )(?P<zin>[A-Za-z0-9][A-Za-z0-9-]*)(?![\w.-])"),
     # The login in an "Authentication attempt" line; not always an email (LDAP).
     ("zusername", r"\busername=(?P<zuval>[^;\s\"']+)(?=;)"),
+    # A name behind a label: key=value, key: 'value' or JSON, also JSON-escaped.
+    # A quoted value goes whole, an unquoted one is one word. ":" needs quotes, or
+    # free text ("user: not found") would match. "{@name}" is Synapse's requester.
+    ("username", r"(?i)(?<![A-Za-z0-9_.])(?P<unkeep>(?P<unlabel>" + _NAME_LABELS + "|" + _USER_LABELS + r")"
+                 r"(?:\\?[\"']?\s*[:=]\s*\\?(?P<unq>[\"'])|\s*=\s*))"
+                 r"(?!" + _PLACEHOLDER + r"|@" + _PLACEHOLDER + r")"
+                 r"(?P<unval>(?(unq)"
+                 r"(?!" + _OWN_RULE + r"\\?(?P=unq))"
+                 r"(?:(?!\\?(?P=unq))[^\\\n]|\\(?!(?P=unq))[^\n]){1,128}(?=\\?(?P=unq))"
+                 r"|(?!" + _OWN_RULE + r")@?\w[\w.@+-]*(?:\\(?![nrt])\w[\w.-]*)?(?![\w.@+-]*(?:[{\[]|\(\)))))"
+                 r"|(?<=\{@)(?P<unreq>[A-Za-z_][\w.=+-]*)(?=\})"),
     # Mobile push: an FCM registration token anywhere, a 64-hex APNs token
     # after "device "/"token " or quoted, a repr'd dict's 'token' value.
     ("pushtoken", r"\b[A-Za-z0-9_-]{8,}:APA91b[A-Za-z0-9_-]{20,}"
@@ -235,11 +320,22 @@ RULES: list[tuple[str, str]] = [
     ("bugmarker", r"\bBUG-(?P<bugid>[0-9a-f]{64})-\d{14}-[0-9a-f]{16}\b"),
 
     # Identity.
-    # Matrix ids: @user:server, !room:server and #alias:server, also
-    # percent-encoded the way a Synapse access log prints them in a path.
-    ("mxid", r"(?<![\w@!#:%])(?P<mxsig>[@!#]|%(?:21|23|40))(?P<mxlocal>[A-Za-z0-9._=+-]+)"
-             r"(?P<mxsep>:|%3[Aa])(?P<mxserver>(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}|localhost)"
-             r"(?P<mxport>(?::|%3[Aa])\d+)?(?![\w.-])"),
+    # Matrix ids: @user:server, !room:server and #alias:server, also percent-encoded
+    # the way an access log prints them in a path.
+    ("mxid", _MX_BEFORE + _NOT_ANNOTATION + r"(?P<mxsig>(?P<mxat>@|%(?:25)?40)|[!#]|%(?:25)?2[13])"
+             r"(?:(?=(?P<mxone>[^:%](?::|%(?:25)?3[Aa])))|(?![^:%](?::|%(?:25)?3[Aa])))"
+             r"(?P<mxlocal>(?:[\w.=+-]|(?P<mxslash>/|%(?:25)?2[Ff])|%(?:25)?[89A-Fa-f][0-9A-Fa-f])+)"
+             r"(?P<mxsep>" + _MX_COLON + r")(?P<mxserver>" + _MX_SERVER + r")"
+             r"(?P<mxport>" + _MX_COLON + r"\d+)?"),
+    # What else points at a Matrix account: media (mxc:// and the download paths),
+    # event ids, and room ids that carry no server.
+    ("mxref", r"mxc://(?P<mcserver>[^/\s\"'<>\[\]\\]+)/(?P<mcmedia>[A-Za-z0-9_=-]+)"
+              r"|(?P<mdkeep>/_matrix/(?:media/(?:v1|v3|r0)|client/v1/media)/(?:download|thumbnail)/)"
+              r"(?P<mdserver>[A-Za-z0-9._:-]+)/(?P<mdmedia>[A-Za-z0-9_=-]+)"
+              r"|(?<![\w$])(?P<evsig>\$|%(?:25)?24)(?:(?P<evid>" + _MX_OPAQUE + r")"
+              r"|(?P<evold>[A-Za-z0-9]{10,})(?P<evsep>" + _MX_COLON + r")"
+              r"(?P<evserver>(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}))"
+              r"|" + _MX_BEFORE + r"(?P<rmsig>!|%(?:25)?21)(?P<rmid>" + _MX_OPAQUE + r")(?!" + _MX_COLON + r"\w)"),
     # An X.509 subject's common name (OpenVPN's VERIFY lines, TLS errors), and
     # an OpenVPN server's "<common name>/<ip>:<port>" peer prefix: one token
     # kind, so a client correlates across both.
@@ -299,7 +395,6 @@ GROUP_KIND = {
     "capkeep": "cappath", "capval": "cappath",
     "ahkeep": "authheader", "ahval": "authheader",
     "pwkeep": "password", "pwval": "password",
-    "mxsig": "mxid", "mxlocal": "mxid", "mxsep": "mxid", "mxserver": "mxid", "mxport": "mxid",
     "cnval": "certcn", "ovval": "ovpnpeer",
     "mikeep": "mediaid", "mival": "mediaid", "mlkeep": "mediaid", "mlval": "mediaid",
     "mskeep": "mediaid", "msval": "mediaid",
@@ -330,7 +425,11 @@ RULE_GATES: dict[str, tuple[frozenset[str], tuple]] = {
                                        "aiza", "syt_", "eyj")),
     "authheader": (frozenset({"authheader"}), ("authorization",)),
     "password": (frozenset({"password"}), ("passw", "pwd", "secret", "_token", "_key")),
-    "mxid": (frozenset({"mxid"}), ("@", "!", "#", "%21", "%23", "%40")),
+    "mxid": (frozenset({"mxid"}), ("@", "!", "#", "%21", "%23", "%40", "%2521", "%2523", "%2540")),
+    "mxref": (frozenset({"mxref"}), ("mxc:", "/_matrix/", "$", "!", "%21", "%24", "%2521", "%2524")),
+    "username": (frozenset({"username"}), ("user", "login", "sender", "localpart", "displayname",
+                                           "display_name", "fullname", "full_name", "nickname",
+                                           "nick_name", "{@")),
     "certcn": (frozenset({"certcn"}), ("cn=",)),
     "ovpnpeer": (frozenset({"ovpnpeer"}), (re.compile(r"/(?:\d{1,3}\.){3}\d{1,3}:\d"),)),
     "sshuser": (frozenset({"sshuser"}), ("accepted ", "failed p", "invalid user ", "for user ")),
@@ -930,12 +1029,36 @@ class Redactor:
 
         if kind == "mxid":
             sigil, local = m.group("mxsig"), m.group("mxlocal")
-            if sigil in ("@", "%40"):
-                local_tok = self.token("user", local.lower())
+            # Decoded first, so the encoded and the plain form get one placeholder.
+            name = unquote(unquote(local))
+            if m.group("mxat"):
+                local_tok = self.token("user", name.lower())
             else:  # a room id is case-sensitive, an alias is not
-                local_tok = self.token("room", local if sigil in ("!", "%21") else local.lower())
+                local_tok = self.token("room", name if sigil.endswith(("!", "21")) else name.lower())
             return (f"{sigil}{local_tok}{m.group('mxsep')}"
                     f"{self.token('domain', m.group('mxserver').lower())}{m.group('mxport') or ''}")
+
+        if kind == "mxref":
+            if m.group("mcserver") is not None:
+                return (f"mxc://{self.token('domain', m.group('mcserver').lower())}/"
+                        f"{self.token('media', m.group('mcmedia'))}")
+            if m.group("mdkeep") is not None:
+                return (f"{m.group('mdkeep')}{self.token('domain', m.group('mdserver').lower())}/"
+                        f"{self.token('media', m.group('mdmedia'))}")
+            if m.group("rmid") is not None:
+                return m.group("rmsig") + self.token("room", m.group("rmid"))
+            if m.group("evid") is not None:
+                return m.group("evsig") + self.token("event", m.group("evid"))
+            return (f"{m.group('evsig')}{self.token('event', m.group('evold'))}{m.group('evsep')}"
+                    f"{self.token('domain', m.group('evserver').lower())}")
+
+        if kind == "username":
+            if (val := m.group("unreq")) is not None:
+                return raw if keep_username(val) else self.token("user", val.lower())
+            val = m.group("unval")
+            if keep_username(val):
+                return raw
+            return m.group("unkeep") + self._name_token(m.group("unlabel"), val)
 
         if kind == "certcn":
             return "CN=" + self.token("cn", m.group("cnval"))
@@ -1023,6 +1146,14 @@ class Redactor:
 
         return self.token(kind, raw)
 
+    def _name_token(self, label: str, value: str) -> str:
+        """The placeholder for a labelled name: a display name like the one next to
+        an email, anything else the same `user` as in an address or a Matrix id."""
+        if _NAME_LABEL_RE.fullmatch(label):
+            return self.token("name", value.lower())
+        at = "@" if value.startswith("@") else ""
+        return at + self.token("user", value[len(at):].lower())
+
     def _sql(self, m: re.Match[str]) -> str:
         if m.group("sqlkey") is not None or m.group("sqlrow") is not None:
             return self.token("sql", m.group())
@@ -1073,11 +1204,18 @@ class Redactor:
         if isinstance(value, list):
             return [self._scrub_value(v) for v in value]
         if isinstance(value, dict):
-            return {k: (self.token(JSON_ID_FIELDS[k], v)
-                        if k in JSON_ID_FIELDS and isinstance(v, str) and v
-                        else self._scrub_value(v))
-                    for k, v in value.items()}
+            return {k: self._scrub_field(k, v) for k, v in value.items()}
         return value
+
+    def _scrub_field(self, key: str, value):
+        if not isinstance(value, str) or not value:
+            return self._scrub_value(value)
+        if key in JSON_ID_FIELDS:
+            return self.token(JSON_ID_FIELDS[key], value)
+        # A name in a field of its own has no label inside the value to match.
+        if (label := label_key(key)) and is_labelled_name(value):
+            return self._name_token(label.group(), value)
+        return self._scrub_entry(value)
 
     def scrub(self, text: str) -> str:
         out = []

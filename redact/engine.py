@@ -19,7 +19,8 @@ from urllib.parse import urlsplit
 from .log_redact import (
     DISPNAME_BODY, JSON_ID_FIELDS, KEEP_EXACT, KEEP_NETS, KEEP_REALMS, PASSWORD_KEEP,
     PLACEHOLDER_SPLIT, PRIVATE_NETS, RULES, SQL_MARKER, SQL_PART, TAILSCALE_NETS,
-    URL_KEEP_HOST_ONLY, CustomEntryError, Redactor, _SSID_SKIP, compile_custom, json_row,
+    URL_KEEP_HOST_ONLY, CustomEntryError, Redactor, _SSID_SKIP, compile_custom, is_labelled_name,
+    json_row, keep_username, label_key,
 )
 
 __all__ = ["redact_stream", "leak_check", "LeakList", "Redactor", "CustomEntryError"]
@@ -90,6 +91,9 @@ _SECRET_RE = re.compile(_RULE["secret"])
 _AUTHHEADER_RE = re.compile(_RULE["authheader"])
 _PASSWORD_RE = re.compile(_RULE["password"])      # value may be a flag ("false")
 _MXID_RE = re.compile(_RULE["mxid"])
+# idea #1017. Both rules skip placeholders, so every hit is a survivor.
+_MXREF_RE = re.compile(_RULE["mxref"])
+_USERNAME_RE = re.compile(_RULE["username"])      # value may be a service user
 _CERTCN_RE = re.compile(_RULE["certcn"])          # value may be a placeholder
 _OVPNPEER_RE = re.compile(_RULE["ovpnpeer"])
 _ZTID_RE = re.compile(_RULE["ztid"])
@@ -108,6 +112,7 @@ _DISPNAME_RE = re.compile(
 # A scrubbed SSID is itself a quoted string ("[SSID-xxxxxx]") and would
 # otherwise re-trip the ssidq/ssidk alternatives on the *output*.
 _PLACEHOLDER_RE = re.compile(r"^\[[A-Z0-9]+-[0-9a-f]+\]$")
+_PLACEHOLDER_END_RE = re.compile(r"\[[A-Z0-9]+-[0-9a-f]+\]$")
 _ALL_PLACEHOLDERS_RE = re.compile(r"^(?:\[[A-Z0-9]+-[0-9a-f]+\]|@|%40)+$")
 
 
@@ -138,6 +143,19 @@ def _is_package_version(line: str, m: re.Match) -> bool:
         _VERSION_EPOCH_RE.search(line[max(0, m.start() - 4):m.start()])
         or _VERSION_SUFFIX_RE.match(line, m.end())
     )
+
+
+def _named_fields(value) -> Iterator[str]:
+    """The values of user-name fields, anywhere in a JSON row, still readable."""
+    if isinstance(value, list):
+        for v in value:
+            yield from _named_fields(v)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(v, str) and label_key(k) and is_labelled_name(v):
+                yield v
+            else:
+                yield from _named_fields(v)
 
 
 def _string_values(value) -> Iterator[str]:
@@ -241,6 +259,10 @@ def leak_check(
             if matchers:
                 if n := _custom_hits(value, matchers, found):
                     hits["custom_term"] += n
+        for value in _named_fields(row):
+            hits["username"] += 1
+            if found:
+                _report(found, "username", value, 0, len(value), _holes(value))
         for key in JSON_ID_FIELDS:
             value = row.get(key)
             if isinstance(value, str) and value and not _PLACEHOLDER_RE.match(value):
@@ -327,6 +349,9 @@ def _leak_check_entry(line: str, found: Found | None = None) -> Counter:
             report("oauth", m.start() + tail.start(), m.end())
     for m in _ZREQUESTER_RE.finditer(line):
         group = next(g for g in ("zrealm", "zsub", "zin") if m.group(g))
+        # "] in word" after a placeholder is prose, not send_email's list of recipients.
+        if group == "zin" and _PLACEHOLDER_END_RE.search(line, max(0, m.start() - 40), m.start() - 4):
+            continue
         if m.group(group).lower() not in KEEP_REALMS:
             hit("zrequester", m, group)
     for m in _ZUSERNAME_RE.finditer(line):
@@ -358,6 +383,16 @@ def _leak_check_entry(line: str, found: Found | None = None) -> Counter:
     for m in _MXID_RE.finditer(line):
         hits["mxid"] += 1
         report("mxid", m.start(), m.end("mxserver"))  # without the port
+    for m in _MXREF_RE.finditer(line):
+        hits["mxref"] += 1
+        # Without the path or sigil that stays.
+        start = next((m.start(g) for g in ("mcserver", "mdserver", "evid", "evold", "rmid")
+                      if m.group(g)), m.start())
+        report("mxref", start, m.end())
+    for m in _USERNAME_RE.finditer(line):
+        group = "unreq" if m.group("unreq") else "unval"
+        if not keep_username(m.group(group)):
+            hit("username", m, group)
     for m in _CERTCN_RE.finditer(line):
         if not _PLACEHOLDER_RE.match(m.group("cnval") + "]"):
             hit("certcn", m, "cnval")
