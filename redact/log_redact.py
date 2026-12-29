@@ -1212,10 +1212,16 @@ class Redactor:
             return self._scrub_value(value)
         if key in JSON_ID_FIELDS:
             return self.token(JSON_ID_FIELDS[key], value)
-        # A name in a field of its own has no label inside the value to match.
+        placeholder = self.labelled_field(key, value)
+        return self._scrub_entry(value) if placeholder is None else placeholder
+
+    def labelled_field(self, key: str, value: str) -> str | None:
+        """The placeholder for a structured field that holds a user or display name,
+        else None. Such a value has no label inside it for the text rules to match;
+        a caller that walks parsed rows itself asks this for each field."""
         if (label := label_key(key)) and is_labelled_name(value):
             return self._name_token(label.group(), value)
-        return self._scrub_entry(value)
+        return None
 
     def scrub(self, text: str) -> str:
         out = []

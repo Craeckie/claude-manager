@@ -1968,6 +1968,13 @@ class LabelledNameTests(_ScrubMixin, TestCase):
         self.assertRegex(out, r"user=\[USER-[0-9a-f]+\]@\[DOMAIN-")
         self.assertRegex(out, r'"sender": "@\[USER-[0-9a-f]+\]:\[DOMAIN-')
 
+    def test_a_callers_own_field_walk(self):
+        red = self._red()
+        self.assertEqual(red.labelled_field("remote_user", "ninam"),
+                         self._scrub(["user=ninam"], red)[len("user="):].strip())
+        for key, value in (("remote_user", "root"), ("user", "ninam@example.org"), ("path", "ninam")):
+            self.assertIsNone(red.labelled_field(key, value))
+
     def test_json_row_fields_of_these_names(self):
         row = json.dumps({"_msg": "request done", "user": "ninam", "remote_user": "root",
                           "event.display_name": "Nina Muster",
