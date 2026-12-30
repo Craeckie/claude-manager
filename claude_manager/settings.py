@@ -8,6 +8,8 @@ Development values are set here. Production overrides live in production.py
 import os
 from pathlib import Path
 
+from django.core.management.utils import get_random_secret_key
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 # A git-ignored .env next to manage.py holds this instance's own values (domains,
@@ -20,13 +22,19 @@ if _env_file.exists():
         if _sep and _key and not _key.startswith("#"):
             os.environ.setdefault(_key, _value.strip().strip("'\""))
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = "django-insecure-change-this-before-deploying-to-production"
-
 # SECURITY WARNING: don't run with debug turned on in production!
 # os.environ values are strings, so DEBUG=False would otherwise be the truthy
 # string "False" — parse it instead of taking it at face value.
 DEBUG = os.environ.get('DEBUG', 'True').strip().lower() not in ('false', '0', 'no', '')
+
+# SECURITY WARNING: keep the secret key used in production secret!
+# Unset or empty with DEBUG off: a random key per start, never the public placeholder
+# (admin logins then end with each restart).
+SECRET_KEY = os.environ.get("SECRET_KEY") or (
+    "django-insecure-change-this-before-deploying-to-production"
+    if DEBUG
+    else get_random_secret_key()
+)
 
 # DOMAIN is a comma-separated list, because an instance is often reached under more
 # than one name at once: e.g. an HTTPS host name from a browser, and the Docker
@@ -206,6 +214,22 @@ STORAGES = {
         if DEBUG
         else "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },
+}
+
+# Django's own console handler is silent with DEBUG off; keep a 500's traceback in the
+# container log.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {"require_debug_false": {"()": "django.utils.log.RequireDebugFalse"}},
+    "handlers": {
+        "errors": {
+            "class": "logging.StreamHandler",
+            "level": "ERROR",
+            "filters": ["require_debug_false"],
+        },
+    },
+    "loggers": {"django.request": {"handlers": ["errors"]}},
 }
 
 # ── Production overlay ─────────────────────────────────────────────────────────

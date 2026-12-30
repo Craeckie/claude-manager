@@ -6,7 +6,8 @@ services:
     ports:
       - "8080:8080"
     environment:
-      SECRET_KEY: "${SECRET_KEY:-insecure-dev-key-change-for-production}"
+      # Unset: a new random key at each start (admin logins end with it).
+      SECRET_KEY: "${SECRET_KEY:-}"
       # Every host name clients use, comma-separated (localhost is always allowed).
       DOMAIN: "${DOMAIN:-localhost}"
       # The URL agents use to reach this server (named in MCP tool texts).

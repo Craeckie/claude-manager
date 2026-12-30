@@ -25,6 +25,8 @@ RUN groupadd -g 1000 app && useradd -u 1000 -g 1000 -m -d /home/app app \
     && mkdir -p /app/media /app/static_collected \
     && chown -R 1000:1000 /app /home/app
 ENV HOME=/home/app
+# No debug pages; static files get hashed names, which the service worker caches.
+ENV DEBUG=False
 USER 1000:1000
 
 CMD ["/app/docker/run.sh"]

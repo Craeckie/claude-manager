@@ -8,8 +8,8 @@ the check lives here rather than in each command so a new seeder cannot forget i
 
 Picking the signal took two false starts, both worth recording:
 
-- `DEBUG` says nothing. docker-compose.yml leaves the production.py mount commented
-  out, so the live container runs the dev defaults and `DEBUG` is True in both places.
+- `DEBUG` says too little. The image turns it off, but a container can turn it back on,
+  and a dev run with `DEBUG=False` is still a dev run.
 - `/.dockerenv` says nothing either, tempting as it looks: this project is *developed*
   inside a container as well, so the marker is present on the dev side too.
 

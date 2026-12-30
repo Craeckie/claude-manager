@@ -70,7 +70,8 @@ plain `KEY=VALUE` lines) is read too; a variable set in the real environment win
 | `DB_PATH` | `db.sqlite3` | SQLite database file. |
 | `LOG_ANALYSIS_ROOT` | *(unset)* | Enables `/redact/`: the directory that holds one folder per case. |
 | `REDACT_STATE_DIR` | `.redact-state/` | Per-case salt and names list for `/redact/`. Must be writable and persistent (not a tmpfs). |
-| `DEBUG` | `True` | Set `False` in production, together with `SECRET_KEY`. |
+| `DEBUG` | `True` | The Docker image sets `False`; set it for any other production run. |
+| `SECRET_KEY` | *(unset)* | Django's signing key. Unset with `DEBUG` off: a new random key at each start, which ends admin logins. |
 
 For production, copy `claude_manager/production.py.example` to `claude_manager/production.py`
 (git-ignored); it is imported at the end of `settings.py`.
