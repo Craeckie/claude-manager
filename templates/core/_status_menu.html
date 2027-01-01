@@ -6,6 +6,7 @@ Jira-style status control. Expects, via {% include ... with %}:
   transitions   allowed Transition tuples; empty renders a plain badge
   status        status value, for the badge colour class
   status_label  human-readable status
+  confirm_text  asked before a closing move, when not empty
 `qs` is inherited from the including template's context.
 {% endcomment %}
 {% if transitions %}
@@ -16,7 +17,8 @@ Jira-style status control. Expects, via {% include ... with %}:
     <form class="status-menu-form" method="post"
           action="{{ action }}{{ qs }}"
           hx-post="{{ action }}{{ qs }}"
-          hx-target="#{{ target_prefix }}-{{ target_pk }}" hx-swap="outerHTML">
+          hx-target="#{{ target_prefix }}-{{ target_pk }}" hx-swap="outerHTML"
+          {% if confirm_text %}{% if transition.target == "implemented" or transition.target == "abandoned" %}hx-confirm="{{ confirm_text }}"{% endif %}{% endif %}>
       {% csrf_token %}
       <input type="hidden" name="target" value="{{ transition.target }}">
       <button type="submit" class="status-menu-item">{{ transition.label }}</button>

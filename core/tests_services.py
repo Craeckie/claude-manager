@@ -400,8 +400,9 @@ class ListFilterTests(TestCase):
         # their screenshots and one for their artifacts (each prefetch_related,
         # batched across every idea in the queryset) -- allowed_transitions/etc.
         # need no extra query at all, the whole point of select_related is that
-        # touching idea.project costs nothing more.
-        with self.assertNumQueries(3):
+        # touching idea.project costs nothing more. The links (#951) add three batched
+        # queries: parts, dependencies and blocked ideas.
+        with self.assertNumQueries(6):
             result = services.list_ideas()
         self.assertEqual(len(result), 5)
 

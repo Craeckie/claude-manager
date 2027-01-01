@@ -1,5 +1,6 @@
 from django.contrib import admin
 
+from .forms import IdeaAdminForm
 from .models import Artifact, Event, FieldRevision, Idea, Project, RecurringTask, Screenshot
 
 
@@ -24,6 +25,7 @@ class ProjectAdmin(admin.ModelAdmin):
 
 @admin.register(Idea)
 class IdeaAdmin(admin.ModelAdmin):
+    form = IdeaAdminForm
     list_display = ("title", "project", "priority", "kind", "status", "waiting_for", "updated_at")
     list_filter = ("status", "priority", "kind", "project")
     search_fields = ("title", "goal", "notes", "waiting_for")
@@ -33,6 +35,8 @@ class IdeaAdmin(admin.ModelAdmin):
         "kind",
         "status",
         "waiting_for",
+        "parent",
+        "depends_on",
         "goal",
         "context",
         "notes",

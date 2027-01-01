@@ -18,7 +18,7 @@ from django.utils.functional import cached_property
 from django.utils.safestring import mark_safe
 from django.utils.text import get_valid_filename
 
-from . import commits
+from . import commits, links
 from .transitions import IDEA_TRANSITIONS, IDEA_TRANSITIONS_NO_VERIFY, PROJECT_TRANSITIONS
 
 # Appended to a prompt whose idea carries a plan, so the section reads as an instruction
@@ -254,7 +254,24 @@ class ProjectManager(models.Manager):
         )
 
 
-class IdeaManager(models.Manager):
+class IdeaQuerySet(models.QuerySet):
+    def for_cards(self):
+        """With everything a card shows or its card_version reads, so a list of cards
+        costs the same number of queries however long it is."""
+        return self.select_related("parent").prefetch_related(
+            "screenshots", "artifacts", "parts", "depends_on", "blocks"
+        )
+
+
+def _by_id(ideas):
+    return sorted(ideas, key=lambda idea: idea.pk)
+
+
+def _refs(ideas):
+    return ", ".join(f"#{idea.pk} ({idea.get_status_display()})" for idea in ideas)
+
+
+class IdeaManager(models.Manager.from_queryset(IdeaQuerySet)):
     def get_queryset(self):
         # Priority first (high, medium, low), then recency with no status grouping among
         # open ideas: an idea that was just written or just moved is the one being worked
@@ -495,6 +512,23 @@ class Idea(models.Model):
         related_name="runs",
         help_text="The recurring task this idea is a run of, if any.",
     )
+    # The links (#951). Their rules are in core/links.py.
+    parent = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="parts",
+        verbose_name="part of",
+        help_text="The idea this one is a part of.",
+    )
+    depends_on = models.ManyToManyField(
+        "self",
+        symmetrical=False,
+        blank=True,
+        related_name="blocks",
+        help_text="Ideas that have to be finished before this one.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -560,9 +594,75 @@ class Idea(models.Model):
             self.updated_at.isoformat(),
             # Changes with the clock alone, without any write.
             self.idle_days,
+            # A linked idea moving on changes this card without a write to it.
+            [
+                [(i.pk, i.status, i.title) for i in group]
+                for group in (
+                    [self.parent] if self.parent_id else [],
+                    self.part_list,
+                    self.dependency_list,
+                    _by_id(self.blocks.all()),
+                )
+            ],
             [s.pk for s in self.screenshots.all()],
             [a.pk for a in self.artifacts.all()],
         )
+
+    @property
+    def part_list(self):
+        return _by_id(self.parts.all())
+
+    @property
+    def dependency_list(self):
+        return _by_id(self.depends_on.all())
+
+    @property
+    def open_dependencies(self):
+        """What this idea still waits on; a finished dependency drops out by itself."""
+        return [i for i in self.dependency_list if not i.is_closed]
+
+    @property
+    def open_blocked(self):
+        """The open ideas waiting on this one -- none once it is closed."""
+        if self.is_closed:
+            return []
+        return [i for i in _by_id(self.blocks.all()) if not i.is_closed]
+
+    @property
+    def open_parts(self):
+        return [i for i in self.part_list if not i.is_closed]
+
+    @property
+    def parts_total(self):
+        """Abandoned parts are not work left to do, so the count leaves them out."""
+        return sum(1 for i in self.part_list if i.status != self.Status.ABANDONED)
+
+    @property
+    def parts_done(self):
+        return sum(1 for i in self.part_list if i.status == self.Status.IMPLEMENTED)
+
+    @cached_property
+    def mentioned_by(self):
+        """Ideas naming this one in their text that no link connects to it already."""
+        linked = {self.parent_id}
+        linked.update(i.pk for group in (self.parts, self.depends_on, self.blocks) for i in group.all())
+        return [i for i in links.find_mentions(self) if i.pk not in linked]
+
+    @property
+    def close_warning(self):
+        """What the web asks before closing a parent; "" without open parts."""
+        parts = self.open_parts
+        if not parts:
+            return ""
+        return f"Still open parts of this idea: {_refs(parts)}. Close it anyway?"
+
+    def transition_warning(self, target):
+        """What an agent is told about a move that is allowed but looks early; or ""."""
+        if target == self.Status.IN_PROGRESS and self.open_dependencies:
+            return f"it depends on work that is still open: {_refs(self.open_dependencies)}"
+        if target in CLOSED_IDEA_STATUSES and self.open_parts:
+            return f"closed with open parts: {_refs(self.open_parts)}"
+        return ""
 
     @property
     def detail_url(self):
@@ -622,6 +722,10 @@ class Idea(models.Model):
             value = getattr(self, field).strip()
             if value:
                 sections.append(f"### {heading}\n{value}")
+        blockers = self.open_dependencies if self.pk else []
+        if blockers:
+            lines = "\n".join(f"- #{i.pk} {i.title} ({i.get_status_display()})" for i in blockers)
+            sections.append(f"### Open dependencies\nThis idea depends on work that is still open:\n\n{lines}")
         if self.plan.strip():
             sections.append(PLAN_INSTRUCTION)
         if self.review.strip():

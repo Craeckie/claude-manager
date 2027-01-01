@@ -1,0 +1,27 @@
+{% comment %}
+The long form of an idea's links (#951), above the rest of the card body: a parent's
+parts with how many are done and, on the idea's own page, who else names it. The header
+chips in _idea.html carry "part of", "blocked by" and "blocks".
+{% endcomment %}
+{% with parts=idea.part_list %}
+{% if parts %}
+<div class="idea-links idea-parts">
+  <div class="idea-links-heading">Parts{% if idea.parts_total %}: {{ idea.parts_done }} of {{ idea.parts_total }} done{% endif %}</div>
+  <ul class="idea-link-list">
+    {% for part in parts %}
+    <li><a href="{{ part.detail_url }}">#{{ part.pk }} {{ part.title }}</a> <span class="badge badge-{{ part.status }}">{{ part.get_status_display }}</span></li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+{% endwith %}
+{% if view == "idea" and idea.mentioned_by %}
+<div class="idea-links idea-mentions">
+  <div class="idea-links-heading">Mentioned by</div>
+  <ul class="idea-link-list">
+    {% for other in idea.mentioned_by %}
+    <li><a href="{{ other.detail_url }}">#{{ other.pk }} {{ other.title }}</a> <span class="badge badge-{{ other.status }}">{{ other.get_status_display }}</span></li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}

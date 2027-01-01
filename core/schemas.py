@@ -27,8 +27,9 @@ IDEA_TRANSITION_TARGETS = _transition_targets(IDEA_TRANSITIONS)
 PROJECT_WRITE_FIELDS = tuple(ProjectForm.Meta.fields)
 IDEA_WRITE_FIELDS = tuple(IdeaForm.Meta.fields)
 # An update additionally accepts `project` -- a move; a create gets its project from
-# the URL or the tool argument instead, which is why the two tuples differ.
-IDEA_UPDATE_FIELDS = tuple(IdeaEditForm.Meta.fields)
+# the URL or the tool argument instead, which is why the two tuples differ. It also
+# takes `parent`; dependencies are changed with the add/remove options, never replaced.
+IDEA_UPDATE_FIELDS = tuple(f for f in IdeaEditForm.Meta.fields if f != "depends_on")
 
 
 def _help_text(model, field_name):
@@ -102,6 +103,13 @@ IDEA_FIELD_SCHEMAS = {
             "screenshots and artifacts. Only accepted on an update, not on a create."
         ),
     },
+    "parent": {
+        "type": ["integer", "null"],
+        "description": (
+            "Make the idea a part of this one (its number); null removes the link. One "
+            "level: a part cannot have parts. Only accepted on an update, not on a create."
+        ),
+    },
     "title": {"type": "string", "description": "Short summary of the idea."},
     "kind": {
         "type": "string",
@@ -161,6 +169,19 @@ IDEA_UPDATE_OPTION_SCHEMAS = {
             "skipped. Not combinable with commits."
         ),
     },
+    "depends_on_add": {
+        "type": "array",
+        "items": {"type": "integer"},
+        "description": (
+            "Numbers of ideas, in any project, that have to be finished before this one. "
+            "A circle is refused."
+        ),
+    },
+    "depends_on_remove": {
+        "type": "array",
+        "items": {"type": "integer"},
+        "description": "Numbers of ideas this one no longer depends on.",
+    },
     "if_unmodified_since": {
         "type": "string",
         "format": "date-time",
@@ -174,6 +195,21 @@ IDEA_UPDATE_OPTION_SCHEMAS = {
 }
 
 REVISION_FIELD_VALUES = list(REVISION_FIELDS)
+
+LINK_SCHEMA = {
+    "type": "object",
+    "description": "A linked idea.",
+    "properties": {
+        "id": {"type": "integer"},
+        "title": {"type": "string"},
+        "status": {"type": "string", "enum": IDEA_STATUS_VALUES},
+    },
+    "required": ["id", "title", "status"],
+}
+
+
+def _link_list(description):
+    return {"type": "array", "items": LINK_SCHEMA, "description": description}
 
 REVISION_SCHEMA = {
     "type": "object",
@@ -340,6 +376,22 @@ IDEA_SCHEMA = {
         "commits": IDEA_FIELD_SCHEMAS["commits"],
         "needs_verification": IDEA_FIELD_SCHEMAS["needs_verification"],
         "waiting_for": IDEA_FIELD_SCHEMAS["waiting_for"],
+        "parent": {
+            "anyOf": [LINK_SCHEMA, {"type": "null"}],
+            "description": "The idea this one is a part of, or null.",
+        },
+        "parts": _link_list("The ideas that are parts of this one."),
+        "depends_on": _link_list(
+            "Every dependency; those not implemented or abandoned still block this idea."
+        ),
+        "blocks": _link_list("The ideas that depend on this one."),
+        "mentioned_by": _link_list(
+            "Ideas naming this one in their text, not linked otherwise. Single-idea reads only."
+        ),
+        "warning": {
+            "type": "string",
+            "description": "Only on a transition that went through but looks early.",
+        },
         "recurring_id": {
             "type": ["integer", "null"],
             "description": "The recurring task this idea is a run of (see get_recurring), or null.",
@@ -393,6 +445,10 @@ IDEA_SCHEMA = {
         "commits",
         "needs_verification",
         "waiting_for",
+        "parent",
+        "parts",
+        "depends_on",
+        "blocks",
         "recurring_id",
         "status",
         "status_display",

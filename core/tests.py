@@ -664,8 +664,10 @@ class OverviewPageTests(TestCase):
         # screenshots and one for their artifacts (prefetch_related, batched across
         # every idea) -- a verify idea's card shows its screenshots, and every
         # idea's card shows its artifacts, so both are fetched up front, not per card.
+        # The links (#951) are three more, batched the same way: parts, dependencies
+        # and the ideas a card blocks.
         Idea.objects.create(project=self.defined_project, title="Second", status=Idea.Status.VERIFY)
-        with self.assertNumQueries(3):
+        with self.assertNumQueries(6):
             self.client.get("/")
 
     def test_admin_edit_links_present(self):

@@ -117,7 +117,7 @@ def _new_idea_form(data=None):
 def _project_ideas(project, page):
     """The ideas a project's list shows, closed ones only under ?closed=1."""
     idea_qs = project.ideas.all() if page.show_closed else project.ideas.filter(status__in=OPEN_IDEA_STATUSES)
-    return list(idea_qs.prefetch_related("screenshots", "artifacts"))
+    return list(idea_qs.for_cards())
 
 
 def _render_project_card(request, project, page):
@@ -210,7 +210,7 @@ def _idea_board(page):
     return list(
         Idea.objects.filter(status__in=_idea_board_statuses(page))
         .select_related("project")
-        .prefetch_related("screenshots", "artifacts")
+        .for_cards()
     )
 
 
@@ -230,8 +230,7 @@ def changes(request):
     project_ref = request.GET.get("project", "")
     if idea_ref:
         # An idea's page keeps it whatever its status.
-        ideas = list(Idea.objects.filter(pk=idea_ref if idea_ref.isdigit() else -1)
-                     .prefetch_related("screenshots", "artifacts"))
+        ideas = list(Idea.objects.filter(pk=idea_ref if idea_ref.isdigit() else -1).for_cards())
     elif project_ref:
         project = get_object_or_404(Project, pk=project_ref if project_ref.isdigit() else -1)
         ideas = _project_ideas(project, page)
@@ -317,7 +316,7 @@ def home(request):
 def idea_detail(request, pk):
     """One idea's own page (#384): the full card, expanded, and its activity."""
     idea = get_object_or_404(
-        Idea.objects.select_related("project").prefetch_related("screenshots", "artifacts"), pk=pk
+        Idea.objects.select_related("project").for_cards(), pk=pk
     )
     page = Page("idea", Page.from_request(request).show_closed)
     context = {

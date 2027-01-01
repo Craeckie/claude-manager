@@ -1,5 +1,6 @@
 from django import forms
 
+from . import links
 from .models import Idea, Project, RecurringTask, normalize_tags
 
 
@@ -23,6 +24,76 @@ class TagsField(forms.Field):
 
     def has_changed(self, initial, data):
         return normalize_tags(initial) != self.clean(data)
+
+
+class IdeaRefsField(forms.Field):
+    """Ideas named by number: "#12, 15" from a form, a list of ids from the API/MCP."""
+
+    widget = forms.TextInput
+
+    def prepare_value(self, value):
+        if isinstance(value, str):
+            return value
+        if value is None:
+            return ""
+        values = value if isinstance(value, (list, tuple)) else [value]
+        return ", ".join(f"#{getattr(v, 'pk', v)}" for v in values)
+
+    def to_python(self, value):
+        try:
+            ids = links.parse_refs(value)
+        except ValueError as exc:
+            raise forms.ValidationError(str(exc))
+        found = Idea.objects.in_bulk(ids)
+        missing = [f"#{pk}" for pk in ids if pk not in found]
+        if missing:
+            raise forms.ValidationError(f"no idea {', '.join(missing)}")
+        return [found[pk] for pk in ids]
+
+    def has_changed(self, initial, data):
+        try:
+            return set(links.parse_refs(initial)) != set(links.parse_refs(data))
+        except ValueError:
+            return True
+
+
+class IdeaRefField(IdeaRefsField):
+    """At most one idea."""
+
+    def to_python(self, value):
+        ideas = super().to_python(value)
+        if len(ideas) > 1:
+            raise forms.ValidationError("only one idea here")
+        return ideas[0] if ideas else None
+
+
+class IdeaLinkFields(forms.Form):
+    """The two link fields with their rules (core/links.py), mixed into every form that
+    can write them. A submission that never mentions a field leaves the link alone."""
+
+    parent = IdeaRefField(
+        required=False, label="Part of", widget=forms.TextInput(attrs={"placeholder": "#12"})
+    )
+    depends_on = IdeaRefsField(
+        required=False, widget=forms.TextInput(attrs={"placeholder": "#12, #15"})
+    )
+
+    def clean_parent(self):
+        if self.add_prefix("parent") not in self.data:
+            return self.instance.parent
+        parent = self.cleaned_data.get("parent")
+        if parent is not None and parent.pk != self.instance.parent_id:
+            links.check_parent(self.instance, parent)
+        return parent
+
+    def clean_depends_on(self):
+        current = list(self.instance.depends_on.all()) if self.instance.pk else []
+        if self.add_prefix("depends_on") not in self.data:
+            return current
+        ideas = self.cleaned_data.get("depends_on") or []
+        # Only the new ones: a link that already stands is not this edit's to refuse.
+        links.check_depends_on(self.instance, [i for i in ideas if i not in current])
+        return ideas
 
 
 class IdeaForm(forms.ModelForm):
@@ -58,13 +129,18 @@ class IdeaForm(forms.ModelForm):
         return commits if commits is not None else []
 
 
-class IdeaEditForm(IdeaForm):
+def _with_links(fields):
+    at = fields.index("waiting_for") + 1
+    return [*fields[:at], "parent", "depends_on", *fields[at:]]
+
+
+class IdeaEditForm(IdeaLinkFields, IdeaForm):
     # Only an existing idea can be moved: a create takes its project from the URL or
     # the create_idea argument, never from the body, so IdeaForm stays without it and
     # the edit paths (the inline form, PATCH /api/ideas/<pk>/, MCP update_idea) bind
     # this one. First in the field order so the select heads the edit form.
     class Meta(IdeaForm.Meta):
-        fields = ["project", *IdeaForm.Meta.fields]
+        fields = ["project", *_with_links(IdeaForm.Meta.fields)]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -77,6 +153,12 @@ class IdeaEditForm(IdeaForm):
 
     def clean_project(self):
         return self.cleaned_data.get("project") or self.instance.project
+
+
+class IdeaAdminForm(IdeaLinkFields, forms.ModelForm):
+    class Meta:
+        model = Idea
+        fields = "__all__"
 
 
 class IdeaCreateForm(IdeaForm):

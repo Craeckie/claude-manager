@@ -131,6 +131,7 @@ def idea_list(request, body):
         # CLAUDE.md's "GET /api/ideas/<id>/" checks all expect the whole record.
         full=(request.GET.get("full") or "1").strip().lower() not in ("0", "false"),
         recurring=request.GET.get("recurring"),
+        ready=_truthy(request.GET.get("ready")),
     )
 
 

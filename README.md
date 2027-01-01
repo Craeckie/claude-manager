@@ -19,6 +19,9 @@ implement them and report back, all on the same record.
   and moves through `new → planned → in progress → verify → implemented` (or `abandoned`).
   An open idea can carry a one-line "waiting for" note, and one left in progress for a week is
   marked idle.
+- **Links between ideas.** An idea can be **part of** another (one level; the parent shows how
+  many parts are done) and **depend on** any number of others, across projects. Finished
+  dependencies stop blocking by themselves. An idea's page also lists who mentions it as `#12`.
 - **Plan, report, review.** An agent stores its plan on the idea before implementing it, writes
   a short report afterwards and moves the idea to `verify`. Review findings go back onto the
   idea and reopen it. Commit hashes are recorded too, so `git blame` leads back to the idea.

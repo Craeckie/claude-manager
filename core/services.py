@@ -16,6 +16,7 @@ from django.core.files.base import ContentFile
 from django.db.models import Q
 from django.utils import timezone
 
+from . import links
 from .forms import IdeaEditForm, IdeaForm, ProjectForm, RecurringTaskForm
 from .models import (
     APPENDABLE_FIELDS,
@@ -138,11 +139,16 @@ def _save_via_form(form_class, data, instance=None):
     return form.save()
 
 
+# The idea's links. The form keeps one that a write does not mention, so a partial
+# update does not re-send them.
+LINK_FIELDS = ("parent", "depends_on")
+
+
 def _apply_partial(instance, form_class, fields, data):
     # A ModelForm bound to a partial dict blanks every omitted field, so build a
     # complete dict from the instance's current values first and overlay the caller's
     # keys on top of it.
-    merged = {field: getattr(instance, field) for field in fields}
+    merged = {field: getattr(instance, field) for field in fields if field not in LINK_FIELDS}
     merged.update(data)
     return _save_via_form(form_class, merged, instance=instance)
 
@@ -212,6 +218,11 @@ def idea_to_row(idea):
     }
 
 
+def _link(idea):
+    """A linked idea in a record: enough to name it and to see whether it still blocks."""
+    return {"id": idea.pk, "title": idea.title, "status": idea.status}
+
+
 def idea_to_dict(idea, include_prompt=True):
     data = {
         "id": idea.pk,
@@ -231,6 +242,10 @@ def idea_to_dict(idea, include_prompt=True):
         "commits": idea.commits,
         "needs_verification": idea.needs_verification,
         "waiting_for": idea.waiting_for,
+        "parent": _link(idea.parent) if idea.parent else None,
+        "parts": [_link(i) for i in idea.part_list],
+        "depends_on": [_link(i) for i in idea.dependency_list],
+        "blocks": [_link(i) for i in sorted(idea.blocks.all(), key=lambda i: i.pk)],
         "recurring_id": idea.recurring_id,
         "status": idea.status,
         "status_display": idea.get_status_display(),
@@ -419,13 +434,13 @@ def _search_ideas(qs, q):
 
 def list_ideas(
     project=None, status=None, kind=None, open_only=False, commit=None, q=None, full=True,
-    recurring=None,
+    recurring=None, ready=False,
 ):
     qs = Idea.objects.select_related("project")
     if recurring is not None:
         qs = qs.filter(recurring=_get_recurring(recurring))
     if full:
-        qs = qs.prefetch_related("screenshots", "artifacts")
+        qs = qs.for_cards()
     if project is not None:
         qs = qs.filter(project=_resolve_project(project))
     if status is not None:
@@ -438,6 +453,10 @@ def list_ideas(
         qs = qs.filter(kind=kind)
     if open_only:
         qs = qs.filter(status__in=OPEN_IDEA_STATUSES)
+    if ready:
+        # What can be picked up now: not started, and neither blocked nor waiting.
+        qs = qs.filter(status__in=[Idea.Status.NEW, Idea.Status.PLANNED], waiting_for="")
+        qs = qs.exclude(depends_on__status__in=OPEN_IDEA_STATUSES)
     if q:
         qs = _search_ideas(qs, q)
     if commit is not None:
@@ -479,7 +498,10 @@ def field_history(idea_id, field):
 def get_idea(idea_id, include_prompt=True, fields=None, history=None):
     """One idea as a dict. `fields` keeps only those keys (plus IDEA_IDENTITY_KEYS);
     `history` adds that field's old values under "history"."""
-    data = idea_to_dict(_get_idea(idea_id), include_prompt=include_prompt)
+    idea = _get_idea(idea_id)
+    data = idea_to_dict(idea, include_prompt=include_prompt)
+    # Only here, not in lists: it searches every idea's text.
+    data["mentioned_by"] = [_link(i) for i in idea.mentioned_by]
     if fields is not None:
         if not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
             raise Invalid("fields must be a list of field names")
@@ -503,7 +525,10 @@ def create_idea(project_ref, data):
 
 
 # update_idea keys that are not fields but say how to write them.
-UPDATE_OPTIONS = ("append", "prepend", "commits_add", "if_unmodified_since")
+UPDATE_OPTIONS = (
+    "append", "prepend", "commits_add", "if_unmodified_since",
+    "depends_on_add", "depends_on_remove",
+)
 
 
 def _join(first, second):
@@ -549,6 +574,25 @@ def _added_commits(idea, value, data):
     return commits
 
 
+def _changed_dependencies(idea, options):
+    """The ids after depends_on_add / depends_on_remove, or None when neither was given."""
+    names = [n for n in ("depends_on_add", "depends_on_remove") if n in options]
+    if not names:
+        return None
+    changes = {}
+    for name in names:
+        if not isinstance(options[name], list):
+            raise Invalid(f"{name} must be a list of idea numbers")
+        try:
+            changes[name] = links.parse_refs(options[name])
+        except ValueError as exc:
+            raise Invalid(f"{name}: {exc}")
+    current = [i.pk for i in idea.dependency_list]
+    added = [pk for pk in changes.get("depends_on_add", []) if pk not in current]
+    removed = set(changes.get("depends_on_remove", []))
+    return [pk for pk in current + added if pk not in removed]
+
+
 def _parse_since(value):
     try:
         since = datetime.fromisoformat(value)
@@ -582,13 +626,16 @@ def _check_not_stale(idea, replaced, since):
 def update_idea(idea_id, data):
     """A partial update. Besides plain fields (each *replaces* the stored value), `data`
     may carry UPDATE_OPTIONS: `append`/`prepend` ({field: text}, joined with a blank
-    line), `commits_add` (hashes not yet listed) and `if_unmodified_since` (refuse a
-    replacement of a field someone changed after that updated_at).
+    line), `commits_add` (hashes not yet listed), `depends_on_add`/`depends_on_remove`
+    (idea numbers) and `if_unmodified_since` (refuse a replacement of a field someone
+    changed after that updated_at).
 
     The result is the full record plus `updated` (field names written) and
     `previous_lengths` ({field: length before} for text fields and commits).
     """
     _reject_status_write(data, "transition_idea")
+    if "depends_on" in data:
+        raise Invalid("depends_on is not writable here; use depends_on_add / depends_on_remove")
     options = {k: data[k] for k in UPDATE_OPTIONS if k in data}
     data = {k: v for k, v in data.items() if k not in UPDATE_OPTIONS}
     _reject_unknown_keys(data, IdeaEditForm.Meta.fields)
@@ -610,6 +657,9 @@ def update_idea(idea_id, data):
         written[field] = text
     if commits is not None:
         written["commits"] = commits
+    dependencies = _changed_dependencies(idea, options)
+    if dependencies is not None:
+        written["depends_on"] = dependencies
     previous_lengths = {
         f: len(getattr(idea, f)) for f in sorted(written) if isinstance(getattr(idea, f), (str, list))
     }
@@ -636,8 +686,13 @@ def restore_field(idea_id, revision_id):
 
 def transition_idea(idea_id, target):
     idea = _get_idea(idea_id)
-    _transition(idea, idea.resolve_target(target), "transition_idea")
-    return idea_to_dict(idea)
+    target = idea.resolve_target(target)
+    warning = idea.transition_warning(target)
+    _transition(idea, target, "transition_idea")
+    data = idea_to_dict(idea)
+    if warning:
+        data["warning"] = warning
+    return data
 
 
 def check_screenshot_upload(filename, size):

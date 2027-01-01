@@ -203,6 +203,7 @@ DEMO_DATA = [
                 "plan": "1. A small widget layout.\n2. Refresh it with the forecast.",
                 "waiting_for": "you: pick one of the two layouts",
                 "idle_days": 9,
+                "depends_on": ["Hourly forecast strip"],
             },
             {
                 "title": "Rework the daily cards",
@@ -211,6 +212,7 @@ DEMO_DATA = [
                 "needs_verification": True,
                 "goal": "The cards are cramped, and the icon jumps as the temperature width changes.",
                 "plan": LONG_PLAN,
+                "parts": ["Hourly forecast strip", "Wrong icon at dusk", "Widget refresh interval"],
             },
             {
                 "title": "Offline cache for the last forecast",
@@ -435,6 +437,8 @@ class Command(BaseCommand):
 
     def _create(self):
         ideas = shots = files = 0
+        # Links are written once every idea exists, so they can name each other.
+        links = []
         for entry in DEMO_DATA:
             project = Project.objects.create(**entry["project"])
             for spec in entry["ideas"]:
@@ -442,11 +446,13 @@ class Command(BaseCommand):
                 screenshots = spec.pop("screenshots", [])
                 artifacts = spec.pop("artifacts", [])
                 idle_days = spec.pop("idle_days", None)
+                linked = {name: spec.pop(name, []) for name in ("parts", "depends_on")}
                 # Status is set straight on the model on purpose: core/transitions.py
                 # governs what the UI and the API may do to a record, not what a
                 # fixture may create.
                 idea = Idea.objects.create(project=project, **spec)
                 ideas += 1
+                links.append((idea, linked, idle_days))
                 for caption, accent, lines in screenshots:
                     Screenshot.objects.create(
                         idea=idea,
@@ -467,11 +473,20 @@ class Command(BaseCommand):
                         file=ContentFile(encoded, name=filename),
                     )
                     files += 1
-                if idle_days:
-                    # updated_at is auto_now, so the age is set after the insert.
-                    Idea.objects.filter(pk=idea.pk).update(
-                        updated_at=timezone.now() - timedelta(days=idle_days, hours=1)
-                    )
+        by_title = {idea.title: idea for idea, _, _ in links}
+        for idea, linked, idle_days in links:
+            Idea.objects.filter(pk__in=[by_title[t].pk for t in linked["parts"]]).update(parent=idea)
+            idea.depends_on.set([by_title[t] for t in linked["depends_on"]])
+            if linked["parts"]:
+                # One loose mention, for the "Mentioned by" list on an idea's page.
+                Idea.objects.filter(pk=by_title["Remember the last location"].pk).update(
+                    notes=f"Should keep working with the new cards, see #{idea.pk}."
+                )
+            if idle_days:
+                # updated_at is auto_now, so the age is set after the insert.
+                Idea.objects.filter(pk=idea.pk).update(
+                    updated_at=timezone.now() - timedelta(days=idle_days, hours=1)
+                )
         for spec in DEMO_RECURRING:
             spec = dict(spec)
             project = Project.objects.get(folder=spec.pop("folder"))

@@ -1132,6 +1132,47 @@ details.idea-commits > summary:focus-visible {
     }
 }
 
+/* Links between ideas (#951): header chips, and the lists above a card's body. */
+.idea-link-chip {
+    display: inline-block;
+    font-size: 0.72rem;
+    padding: 0.05rem 0.4rem;
+    border-radius: 3px;
+    border: 1px solid #8a99a8;
+}
+
+.idea-link-chip a,
+.idea-links a {
+    color: var(--color-accent);
+}
+
+.idea-blocked-chip {
+    border-width: 2px;
+    font-weight: 600;
+}
+
+.idea-links {
+    margin-top: 0.5rem;
+    font-size: 0.9rem;
+}
+
+.idea-links-heading {
+    font-weight: 600;
+}
+
+ul.idea-link-list {
+    list-style: none;
+    margin: 0.25rem 0 0;
+    padding: 0;
+}
+
+.idea-link-list li {
+    margin: 0.2rem 0;
+    padding: 0;
+    border: 0;
+    overflow-wrap: anywhere;
+}
+
 /* Git status chip: same inert, bordered treatment as .idea-kind (not a .badge --
    it opens nothing, it's read from `sync_git_status`, run by hand). Color is a hint
    only; the label text carries the meaning. */

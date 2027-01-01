@@ -15,7 +15,7 @@
     {% if view == "ideas" %}data-filter="#{{ idea.pk }} {{ idea.title }} {{ idea.project.name }} {{ idea.project.folder }} {{ idea.filter_waiting }}" data-filter-id="{{ idea.pk }}"{% elif view == "project" %}data-filter="#{{ idea.pk }} {{ idea.title }} {{ idea.goal }} {{ idea.filter_waiting }}" data-filter-id="{{ idea.pk }}"{% endif %}
     {% if idea.matches is False %}hidden{% endif %}>
   <input type="checkbox" id="idea-expand-{{ idea.pk }}" class="idea-expand-toggle"{% if view == "idea" or idea.has_work_to_show %} checked{% endif %}>
-  {% include "core/_status_menu.html" with action=idea_transition_url target_prefix="idea" target_pk=idea.pk transitions=idea.allowed_transitions status=idea.status status_label=idea.get_status_display %}
+  {% include "core/_status_menu.html" with action=idea_transition_url target_prefix="idea" target_pk=idea.pk transitions=idea.allowed_transitions status=idea.status status_label=idea.get_status_display confirm_text=idea.close_warning %}
   <label class="idea-expand-label" for="idea-expand-{{ idea.pk }}">
     <span class="idea-expand-marker" aria-hidden="true"></span>
     <button class="copy-btn idea-number" type="button" data-copy-text="#{{ idea.pk }}">#{{ idea.pk }}</button>
@@ -43,6 +43,18 @@
   {% if idea.idle_days %}
   <span class="idea-idle-chip" title="In progress, but nothing on it has changed since">idle {{ idea.idle_days }} days</span>
   {% endif %}
+  {% if idea.parent_id %}
+  <span class="idea-link-chip">part of <a href="{{ idea.parent.detail_url }}" title="{{ idea.parent.title }}">#{{ idea.parent.pk }}</a></span>
+  {% endif %}
+  {% if not idea.is_closed and idea.open_dependencies %}
+  <span class="idea-link-chip idea-blocked-chip">blocked by{% for other in idea.open_dependencies %} <a href="{{ other.detail_url }}" title="{{ other.title }}">#{{ other.pk }}</a>{% endfor %}</span>
+  {% endif %}
+  {% if idea.open_blocked %}
+  <span class="idea-link-chip">blocks{% for other in idea.open_blocked %} <a href="{{ other.detail_url }}" title="{{ other.title }}">#{{ other.pk }}</a>{% endfor %}</span>
+  {% endif %}
+  {% if idea.parts_total %}
+  <span class="idea-link-chip">{{ idea.parts_done }} of {{ idea.parts_total }} parts done</span>
+  {% endif %}
   <div class="idea-actions">
     <a href="{% url 'core:idea_edit' idea.pk %}{{ qs }}"
        hx-get="{% url 'core:idea_edit' idea.pk %}{{ qs }}"
@@ -55,6 +67,7 @@
     <a class="admin-link" href="{% url 'admin:core_idea_change' idea.pk %}">Admin</a>
   </div>
   <div class="idea-body">
+    {% include "core/_idea_links.html" %}
     {% if lazy %}
     {% url 'core:idea_body' idea.pk as idea_lazy_url %}
     {% include "core/_idea_lazy.html" %}

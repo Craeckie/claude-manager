@@ -122,6 +122,7 @@ def _idea_update_body():
         "Partial update -- send only the fields to change; a given field replaces the "
         "stored value, while append/prepend/commits_add add to it. project (an id or a "
         "folder name) moves the idea to another project, keeping everything else. "
+        "parent and depends_on_add/depends_on_remove change the idea's links. "
         "status is not accepted; use POST .../transition/ instead.",
     )
 
@@ -367,6 +368,12 @@ def _paths():
                         "open",
                         "Set to 1/true to return only open ideas (new, planned, in progress or verify), "
                         "excluding implemented and abandoned.",
+                        schema_type="boolean",
+                    ),
+                    _query_param(
+                        "ready",
+                        "Set to 1/true for ideas that can be picked up now: new or planned, "
+                        "with no open dependency and no waiting note.",
                         schema_type="boolean",
                     ),
                     _query_param(

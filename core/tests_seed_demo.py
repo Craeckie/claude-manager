@@ -97,6 +97,13 @@ class SeedDemoCommandTests(TestCase):
         self.assertTrue([i for i in ideas if i.waiting_for and not i.waits_on_user])
         self.assertTrue([i for i in ideas if i.idle_days])
 
+    def test_seeds_links_between_ideas(self):
+        self.seed()
+        ideas = list(Idea.objects.all())
+        self.assertTrue([i for i in ideas if i.parts_total])
+        self.assertTrue([i for i in ideas if i.open_dependencies])
+        self.assertTrue([i for i in ideas if i.mentioned_by])
+
     def test_seeds_every_idea_kind(self):
         self.seed()
         kinds = set(Idea.objects.values_list("kind", flat=True))

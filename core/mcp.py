@@ -123,6 +123,12 @@ def _update_idea(arguments):
     return _ack(record, (*IDEA_ACK_KEYS, "updated", "previous_lengths"))
 
 
+def _transition_idea(arguments):
+    record = services.transition_idea(arguments["idea_id"], arguments["target"])
+    extra = {"warning": record["warning"]} if "warning" in record else {}
+    return _ack(record, IDEA_ACK_KEYS, **extra)
+
+
 RECURRING_ACK_KEYS = ("id", "label", "project_folder", "title", "due", "open_run_id")
 _recurring_fields = schemas.RECURRING_FIELD_SCHEMAS
 RECURRING_ID_ARG = {"type": "integer", "description": "The recurring task's id (the number of R<id>)."}
@@ -239,7 +245,9 @@ TOOLS = [
             "produced it -- its goal, plan and report -- before starting a regression "
             "fix. Use q to search past ideas by topic before re-deriving a lesson: "
             "every word must appear, each in any of title, goal, context, notes, "
-            "plan, report, review or waiting_for (case-insensitive). Returns compact rows (id, "
+            "plan, report, review or waiting_for (case-insensitive). Pass ready=true "
+            "for the ideas that can be picked up now: new or planned, with no open "
+            "dependency and no waiting note. Returns compact rows (id, "
             "project_folder, project_name, title, "
             "kind, status, has_plan, has_report, waiting_for, updated_at, and goal cut to "
             "160 characters) -- "
@@ -276,6 +284,13 @@ TOOLS = [
                     "type": "boolean",
                     "description": "Return full records instead of compact rows.",
                 },
+                "ready": {
+                    "type": "boolean",
+                    "description": (
+                        "Only new or planned ideas with no open dependency and no "
+                        "waiting note."
+                    ),
+                },
                 "recurring": {
                     "type": "integer",
                     "description": "Only the runs of this recurring task (its id), newest first.",
@@ -292,6 +307,7 @@ TOOLS = [
             q=a.get("q"),
             full=a.get("full", False),
             recurring=a.get("recurring"),
+            ready=a.get("ready", False),
         ),
     },
     {
@@ -304,6 +320,10 @@ TOOLS = [
             "and notes. The record also carries allowed_transitions, the legal moves "
             "out of its current status. "
             + START_INSTRUCTION
+            + " `parent`, `parts`, `depends_on` and `blocks` are the linked ideas with "
+            "their status, and `mentioned_by` lists others naming this one in their "
+            "text. A dependency that is not implemented or abandoned is still open: "
+            "check that before starting."
             + " A non-empty `waiting_for` says what the idea waits on (\"you: …\" means "
             "the user has to act): check that before starting. An idea's `plan` field holds a step-by-step "
             "implementation plan written ahead of the work; write one there with "
@@ -428,7 +448,10 @@ TOOLS = [
             "\"planned\" (the \"Reopen\" transition, legal from verify/implemented/"
             "abandoned) so it reappears as open work; only create a new idea with "
             "create_idea when the finding has no corresponding idea at all. Status "
-            "is not writable here -- use transition_idea. waiting_for is one short line "
+            "is not writable here -- use transition_idea. Link ideas that belong "
+            "together: parent (a number, or null to remove) makes this one a part of "
+            "that one, and depends_on_add / depends_on_remove name ideas that have to "
+            "be finished first. waiting_for is one short line "
             "on what an open idea waits on (\"you: merge PR 381\", \"upstream release "
             "2.1\"): set it when work stops for something outside the session, start "
             "it with \"you:\" if the user has to act, and set it to \"\" once it no "
@@ -447,6 +470,7 @@ TOOLS = [
             {
                 "idea_id": {"type": "integer", "description": "The idea's id."},
                 "project": _idea_fields["project"],
+                "parent": _idea_fields["parent"],
                 "title": _idea_fields["title"],
                 "kind": _idea_fields["kind"],
                 "priority": _idea_fields["priority"],
@@ -478,15 +502,15 @@ TOOLS = [
             "\"verify\" closes it as \"implemented\" instead, and the answer says so. "
             "The target must be one of the targets listed "
             "in the idea's own allowed_transitions -- fetch the idea first if unsure "
-            "what is legal. Answers with id, status and allowed_transitions."
+            "what is legal. Answers with id, status and allowed_transitions, plus a "
+            "`warning` when the move went through but looks early (starting an idea "
+            "with open dependencies, closing one with open parts)."
         ),
         "inputSchema": _object_schema(
             {"idea_id": {"type": "integer", "description": "The idea's id."}, "target": IDEA_TARGET_ARG},
             ["idea_id", "target"],
         ),
-        "handler": lambda a: _ack(
-            services.transition_idea(a["idea_id"], a["target"]), IDEA_ACK_KEYS
-        ),
+        "handler": _transition_idea,
     },
     {
         "name": "add_screenshot",

@@ -16,7 +16,7 @@ from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.db.models.signals import post_delete, post_save, pre_save
+from django.db.models.signals import m2m_changed, post_delete, post_save, pre_save
 from django.dispatch import receiver
 
 from .models import (
@@ -37,7 +37,7 @@ _source = contextvars.ContextVar("activity_source", default=None)
 # status sync rewrites it on every project and is not anybody's action.
 IDEA_FIELDS = (
     "project", "title", "kind", "goal", "context", "notes", "plan", "report", "review", "commits",
-    "waiting_for",
+    "waiting_for", "parent",
 )
 PROJECT_FIELDS = ("name", "folder", "description")
 
@@ -87,10 +87,9 @@ def _record(**kwargs):
 
 
 def _tracked(instance, names):
-    return {
-        name: (instance.project_id if name == "project" else getattr(instance, name))
-        for name in (*names, "status")
-    }
+    # A relation by its id: comparing it must not load the other record.
+    ids = {"project": "project_id", "parent": "parent_id"}
+    return {name: getattr(instance, ids.get(name, name)) for name in (*names, "status")}
 
 
 @receiver(pre_save, sender=Idea)
@@ -162,6 +161,26 @@ def _idea_saved(sender, instance, created, **kwargs):
         detail=detail,
         **common,
     )
+
+
+@receiver(m2m_changed, sender=Idea.depends_on.through)
+def _dependencies_changed(sender, instance, action, reverse, pk_set, **kwargs):
+    # Not a field the save signals see. pk_set is empty when nothing actually changed.
+    if _source.get() is None or action not in ("post_add", "post_remove", "post_clear"):
+        return
+    if action != "post_clear" and not pk_set:
+        return
+    # `reverse`: the write came from the other end (idea.blocks), so pk_set changed.
+    changed = Idea._base_manager.filter(pk__in=pk_set or []) if reverse else [instance]
+    for idea in changed:
+        _record(
+            action=Event.Action.IDEA_CHANGED,
+            fields=["depends_on"],
+            idea_id=idea.pk,
+            idea_title=idea.title,
+            project_id=idea.project_id,
+            project_name=idea.project.name,
+        )
 
 
 @receiver(post_save, sender=Project)
@@ -249,7 +268,9 @@ def _file_deleted(sender, instance, **kwargs):
 
 # --------------------------------------------------------------------------- grouping
 
-_FIELD_LABELS = {"kind": "type", "waiting_for": "waiting for"}
+_FIELD_LABELS = {
+    "kind": "type", "waiting_for": "waiting for", "parent": "part of", "depends_on": "dependencies",
+}
 
 _FILE_NOUNS = {
     Event.Action.SCREENSHOT_ADDED: ("screenshot", "added"),
