@@ -90,6 +90,7 @@ _CAPPATH_RE = re.compile(_RULE["cappath"])
 _SECRET_RE = re.compile(_RULE["secret"])
 _AUTHHEADER_RE = re.compile(_RULE["authheader"])
 _PASSWORD_RE = re.compile(_RULE["password"])      # value may be a flag ("false")
+_SID_RE = re.compile(_RULE["sid"])
 _MXID_RE = re.compile(_RULE["mxid"])
 # idea #1017. Both rules skip placeholders, so every hit is a survivor.
 _MXREF_RE = re.compile(_RULE["mxref"])
@@ -380,6 +381,8 @@ def _leak_check_entry(line: str, found: Found | None = None) -> Counter:
     for m in _PASSWORD_RE.finditer(line):
         if m.group("pwval").lower() not in PASSWORD_KEEP:
             hit("password", m, "pwval")
+    for m in _SID_RE.finditer(line):
+        hit("sid", m, "sidval")
     for m in _MXID_RE.finditer(line):
         hits["mxid"] += 1
         report("mxid", m.start(), m.end("mxserver"))  # without the port

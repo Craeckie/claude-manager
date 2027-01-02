@@ -9,7 +9,7 @@ don't. No dependencies beyond the stdlib.
 What is always redacted, whatever produced the log:
   * credentials: vendor API keys and tokens (AWS, GitHub, GitLab, Slack,
     Stripe, Google, Matrix), JWTs, `Authorization:` header values,
-    `password=`/`secret=`/`*_token=` values, OAuth/`api_key=` values;
+    `password=`/`secret=`/`*_token=`/`sid=` values, OAuth/`api_key=` values;
   * identity: emails, sshd/PAM logins, chat user and room ids (Matrix
     `@user:server`, `!room:server`, event ids, `mxc://` media), display names
     next to an email, usernames and display names behind a label (`user=`,
@@ -214,6 +214,11 @@ RULES: list[tuple[str, str]] = [
     ("password", r"(?i)(?<![A-Za-z0-9])(?P<pwkeep>(?:password|passwd|pwd|secret|auth_token|refresh_token"
                  r"|resume_token|private_token|secret_key|access_key)\\?[\"']?\s*[=:]\s*\\?[\"']?)"
                  r"(?P<pwval>[^\s\"'\\&,;\[\]{}()<>]{4,})"),
+    # A session id under the key "sid", alone or as a suffix (connect.sid): JSON,
+    # query string, cookie, or an XML element. Whoever holds it is logged in.
+    # Eight characters or more, so a short numeric sid (an IDS rule's) stays.
+    ("sid", r"(?i)(?<![A-Za-z0-9])(?P<sidkeep>sid(?:\\?[\"']?\s?(?:[=:]|%3D)\s*\\?[\"']?|>))"
+            r"(?P<sidval>[A-Za-z0-9._~%+/-]{8,}={0,2})"),
 
     # Zulip (idea #488). The realm (organisation subdomain) in a requester
     # "<user id>@<realm>" / "unauth@<realm>", in "subdomain=<realm>;" and in
@@ -395,6 +400,7 @@ GROUP_KIND = {
     "capkeep": "cappath", "capval": "cappath",
     "ahkeep": "authheader", "ahval": "authheader",
     "pwkeep": "password", "pwval": "password",
+    "sidkeep": "sid", "sidval": "sid",
     "cnval": "certcn", "ovval": "ovpnpeer",
     "mikeep": "mediaid", "mival": "mediaid", "mlkeep": "mediaid", "mlval": "mediaid",
     "mskeep": "mediaid", "msval": "mediaid",
@@ -425,6 +431,8 @@ RULE_GATES: dict[str, tuple[frozenset[str], tuple]] = {
                                        "aiza", "syt_", "eyj")),
     "authheader": (frozenset({"authheader"}), ("authorization",)),
     "password": (frozenset({"password"}), ("passw", "pwd", "secret", "_token", "_key")),
+    "sid": (frozenset({"sid"}), ("sid=", "sid:", "sid%3d", "sid>", "sid\"", "sid'", "sid\\",
+                                 "sid =", "sid :", "sid %3d")),
     "mxid": (frozenset({"mxid"}), ("@", "!", "#", "%21", "%23", "%40", "%2521", "%2523", "%2540")),
     "mxref": (frozenset({"mxref"}), ("mxc:", "/_matrix/", "$", "!", "%21", "%24", "%2521", "%2524")),
     "username": (frozenset({"username"}), ("user", "login", "sender", "localpart", "displayname",
@@ -1026,6 +1034,9 @@ class Redactor:
             if val.lower() in PASSWORD_KEEP:
                 return raw
             return m.group("pwkeep") + self.token("password", val)
+
+        if kind == "sid":
+            return m.group("sidkeep") + self.token("sid", m.group("sidval"))
 
         if kind == "mxid":
             sigil, local = m.group("mxsig"), m.group("mxlocal")

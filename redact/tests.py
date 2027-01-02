@@ -1521,6 +1521,12 @@ SECRET_SAMPLES = [
     ("prefixed_password", "SMTP_PASSWORD=Fv5gR8tYb2Lk", "Fv5gR8tYb2Lk"),
     # A YAML line echoed inside a JSON string, as an Ansible debug task prints it.
     ("prefixed_json_escaped", '        "webhook_shared_secret: \\"Zp4xC7vBn1Qa\\"",', "Zp4xC7vBn1Qa"),
+    # Session ids: a web UI's JSON reply, a query string, cookies, an XML login reply.
+    ("sid_json", '{"page": "status", "data": {"up": true}, "sid": "9f8e7d6c5b4a3921"}', "9f8e7d6c5b4a3921"),
+    ("sid_json_escaped", 'body="{\\"sid\\":\\"9f8e7d6c5b4a3921\\"}"', "9f8e7d6c5b4a3921"),
+    ("sid_query", "GET /ws/?EIO=4&sid=lv_VI97HAXpY6yYWAAAC&t=1 HTTP/1.1", "lv_VI97HAXpY6yYWAAAC"),
+    ("sid_cookie", "Cookie: lang=en; connect.sid=s%3AaBcDeFgH12345.Zx9Yw8; theme=dark", "aBcDeFgH12345"),
+    ("sid_xml", "<SessionInfo><SID>9f8e7d6c5b4a3921</SID></SessionInfo>", "9f8e7d6c5b4a3921"),
 ]
 SECRET_LINES = {kind: line for kind, line, _ in SECRET_SAMPLES}
 
@@ -1560,6 +1566,20 @@ class CredentialTests(_ScrubMixin, TestCase):
         line = "config: secret: false, password=(hidden), pwd=****, db_password: null"
         self.assertEqual(self._scrub([line]), line + "\n")
         self.assertEqual(sum(leak_check(line).values()), 0)
+
+    def test_sid_keeps_its_surroundings(self):
+        out = self._scrub([SECRET_LINES["sid_query"], SECRET_LINES["sid_cookie"], SECRET_LINES["sid_xml"]])
+        self.assertRegex(out, r"EIO=4&sid=\[SID-[0-9a-f]+\]&t=1 HTTP")
+        self.assertRegex(out, r"connect\.sid=\[SID-[0-9a-f]+\]; theme=dark")
+        self.assertRegex(out, r"<SID>\[SID-[0-9a-f]+\]</SID>")
+        json.loads(self._scrub([SECRET_LINES["sid_json"]]))
+
+    def test_words_ending_in_sid_and_short_ids_are_not_session_ids(self):
+        for line in ("rule matched [sid:2019401; rev:3]", "inside: everything is fine",
+                     "apt: suite sid: main contrib", "offside=corrected-value"):
+            with self.subTest(line):
+                self.assertEqual(self._scrub([line]), line + "\n")
+                self.assertEqual(leak_check(line)["sid"], 0)
 
     def test_sshd_logins_are_gone(self):
         out = self._scrub(SSHD_SAMPLE)
